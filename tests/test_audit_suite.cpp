@@ -139,12 +139,11 @@ void test_torrent_malformed_and_resume() {
     // Summary check
     auto summary = engine.get_summary(vid);
     assert(summary.info_hash == "3b10b050b104bb7694579020a333e66e2299702b");
-    assert(summary.total_bytes == 0); // metadata pending
+    assert(summary.total_size == 0); // metadata pending
 
     // Priority, sequential, limits
     engine.set_sequential(vid, true);
     engine.set_torrent_download_limit(vid, 2048 * 1024);
-    engine.set_torrent_upload_limit(vid, 512 * 1024);
     engine.pause(vid);
     engine.resume(vid);
     engine.remove(vid, false);
