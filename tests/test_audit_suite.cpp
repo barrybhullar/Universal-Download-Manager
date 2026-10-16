@@ -32,7 +32,7 @@ void test_edge_case_orchestrator() {
     assert(orch.get_category("Archive 2026.7z") == Category::Compressed);
     assert(orch.get_category("movie.mkv") == Category::Video);
     assert(orch.get_category("Installer.pkg") == Category::Programs);
-    assert(orch.get_category("file_with_no_ext") == Category::Compressed);
+    assert(orch.get_category("file_with_no_ext") == Category::General);
 
     // Magnet and Torrent identification
     assert(orch.get_category("https://releases.ubuntu.com/24.04/ubuntu-24.04-desktop-amd64.iso.torrent") == Category::Torrents);
