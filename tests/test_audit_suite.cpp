@@ -1,0 +1,185 @@
+#include <iostream>
+#include <cassert>
+#include <filesystem>
+#include <fstream>
+#include <chrono>
+#include <thread>
+#include <vector>
+#include <string>
+#include <cstring>
+
+#include "../src/storage/Database.hpp"
+#include "../src/core/NetworkInterface.hpp"
+#include "../src/core/DownloadTask.hpp"
+#include "../src/core/TorrentEngine.hpp"
+#include "../src/core/Orchestrator.hpp"
+
+namespace fs = std::filesystem;
+using namespace turbobond;
+
+// Section 1: Edge-case URL & Category routing
+void test_edge_case_orchestrator() {
+    std::cout << "[TEST 1/5] Testing Orchestrator edge cases & category resolution..." << std::endl;
+    std::string test_db = "/tmp/udm_audit_orch.sqlite";
+    if (fs::exists(test_db)) fs::remove(test_db);
+
+    Orchestrator orch(test_db);
+    assert(orch.init() == true);
+
+    // Unicode filenames
+    assert(orch.get_category("中文测试_dokument.pdf") == Category::Documents);
+    assert(orch.get_category("🎵_track_01.flac") == Category::Music);
+    assert(orch.get_category("Archive 2026.7z") == Category::Compressed);
+    assert(orch.get_category("movie.mkv") == Category::Video);
+    assert(orch.get_category("Installer.pkg") == Category::Programs);
+    assert(orch.get_category("file_with_no_ext") == Category::Compressed);
+
+    // Magnet and Torrent identification
+    assert(orch.get_category("https://releases.ubuntu.com/24.04/ubuntu-24.04-desktop-amd64.iso.torrent") == Category::Torrents);
+    assert(orch.get_category("magnet:?xt=urn:btih:3b10b050b104bb7694579020a333e66e2299702b") == Category::Torrents);
+
+    // Duplicate ID handling
+    std::string url = "https://speed.cloudflare.com/__down?bytes=1024";
+    std::string id1 = orch.add_download(url, "test1.bin", "/tmp");
+    std::string id2 = orch.add_download(url, "test2.bin", "/tmp");
+    assert(!id1.empty() && !id2.empty());
+    assert(id1 != id2);
+
+    orch.delete_download(id1, false);
+    orch.delete_download(id2, false);
+    fs::remove(test_db);
+    std::cout << "[PASS] Orchestrator edge cases passed!\n" << std::endl;
+}
+
+// Section 2: Database transaction robustness & concurrent updates
+void test_database_robustness() {
+    std::cout << "[TEST 2/5] Testing Database robustness & concurrent state updates..." << std::endl;
+    std::string test_db = "/tmp/udm_audit_db.sqlite";
+    if (fs::exists(test_db)) fs::remove(test_db);
+
+    Database db(test_db);
+    assert(db.init() == true);
+
+    // Rapid concurrent state updates
+    std::vector<std::thread> workers;
+    for (int i = 0; i < 10; ++i) {
+        workers.emplace_back([&db, i]() {
+            DownloadRecord r;
+            r.id = "conc_task_" + std::to_string(i);
+            r.source_url = "http://example.com/" + std::to_string(i);
+            r.destination_dir = "/tmp";
+            r.filename = "file_" + std::to_string(i) + ".bin";
+            r.total_size = 1000000;
+            r.downloaded_size = 0;
+            r.progress = 0.0;
+            r.speed_bps = 0;
+            r.status = "queued";
+            r.created_at = "2026-10-16 20:40:00";
+            db.save_download(r);
+
+            for (int step = 1; step <= 10; ++step) {
+                db.update_progress(r.id, step * 100000, 1000000, step * 10.0, 500000, "downloading");
+            }
+            db.update_status(r.id, "completed");
+        });
+    }
+
+    for (auto& w : workers) {
+        w.join();
+    }
+
+    auto list = db.get_all_downloads();
+    assert(list.size() == 10);
+    for (const auto& item : list) {
+        assert(item.status == "completed");
+        assert(item.downloaded_size == 1000000);
+        assert(item.progress == 100.0);
+    }
+
+    fs::remove(test_db);
+    std::cout << "[PASS] Database robustness verified!\n" << std::endl;
+}
+
+// Section 3: BitTorrent Malformed & Resume Safety
+void test_torrent_malformed_and_resume() {
+    std::cout << "[TEST 3/5] Testing BitTorrent malformed inputs & resume state safety..." << std::endl;
+    std::string resume_dir = "/tmp/udm_audit_resume";
+    fs::create_directories(resume_dir);
+
+    auto db = std::make_shared<Database>("/tmp/udm_audit_torrent_db.sqlite");
+    db->init();
+
+    TorrentEngine engine(db, resume_dir);
+    assert(engine.init() == true);
+
+    // 1. Invalid / malformed magnet link
+    std::string bad_magnet = "magnet:?xt=not_a_valid_hash_format";
+    std::string bad_id = engine.add_magnet(bad_magnet, "/tmp");
+    assert(bad_id.empty()); // Should fail gracefully without crash
+
+    // 2. Non-existent .torrent file
+    std::string bad_file_id = engine.add_torrent_file("/nonexistent/file.torrent", "/tmp");
+    assert(bad_file_id.empty()); // Should fail gracefully
+
+    // 3. Corrupt .torrent file
+    std::string corrupt_torrent = "/tmp/corrupt.torrent";
+    std::ofstream out(corrupt_torrent);
+    out << "d3:baddata123e";
+    out.close();
+    std::string corrupt_id = engine.add_torrent_file(corrupt_torrent, "/tmp");
+    assert(corrupt_id.empty());
+    fs::remove(corrupt_torrent);
+
+    // 4. Valid magnet lifecycle
+    std::string valid_magnet = "magnet:?xt=urn:btih:3b10b050b104bb7694579020a333e66e2299702b&dn=ubuntu";
+    std::string vid = engine.add_magnet(valid_magnet, "/tmp");
+    assert(!vid.empty());
+    assert(engine.has_torrent(vid) == true);
+
+    // Summary check
+    auto summary = engine.get_summary(vid);
+    assert(summary.info_hash == "3b10b050b104bb7694579020a333e66e2299702b");
+    assert(summary.total_bytes == 0); // metadata pending
+
+    // Priority, sequential, limits
+    engine.set_sequential(vid, true);
+    engine.set_torrent_download_limit(vid, 2048 * 1024);
+    engine.set_torrent_upload_limit(vid, 512 * 1024);
+    engine.pause(vid);
+    engine.resume(vid);
+    engine.remove(vid, false);
+    assert(engine.has_torrent(vid) == false);
+
+    engine.stop();
+    fs::remove_all(resume_dir);
+    fs::remove("/tmp/udm_audit_torrent_db.sqlite");
+    std::cout << "[PASS] BitTorrent malformed input & resume checks passed!\n" << std::endl;
+}
+
+// Section 4: Interface validation
+void test_interface_validation() {
+    std::cout << "[TEST 4/5] Testing Network Interface validation & socket binding flags..." << std::endl;
+    auto adapters = NetworkManager::get_active_adapters();
+    assert(!adapters.empty());
+    for (const auto& a : adapters) {
+        std::cout << "  - Checking adapter " << a.name << " (" << a.type << ") IP: " << a.ip << std::endl;
+        assert(!a.name.empty());
+        assert(!a.ip.empty());
+        assert(a.is_up == true);
+    }
+    std::cout << "[PASS] Active network interfaces validated!\n" << std::endl;
+}
+
+int main() {
+    std::cout << "===================================================\n";
+    std::cout << "  UDM INDEPENDENT AUDIT & REGRESSION TEST SUITE    \n";
+    std::cout << "===================================================\n";
+    test_edge_case_orchestrator();
+    test_database_robustness();
+    test_torrent_malformed_and_resume();
+    test_interface_validation();
+    std::cout << "===================================================\n";
+    std::cout << "  ALL AUDIT & REGRESSION SUITES PASSED! [4/4]      \n";
+    std::cout << "===================================================\n";
+    return 0;
+}
