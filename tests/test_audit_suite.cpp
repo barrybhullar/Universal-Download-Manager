@@ -38,15 +38,19 @@ void test_edge_case_orchestrator() {
     assert(orch.get_category("https://releases.ubuntu.com/24.04/ubuntu-24.04-desktop-amd64.iso.torrent") == Category::Torrents);
     assert(orch.get_category("magnet:?xt=urn:btih:3b10b050b104bb7694579020a333e66e2299702b") == Category::Torrents);
 
-    // Duplicate ID handling
+    // Duplicate handling: same URL returns existing active task ID (IDM-style deduplication)
     std::string url = "https://speed.cloudflare.com/__down?bytes=1024";
     std::string id1 = orch.add_download(url, "test1.bin", "/tmp");
     std::string id2 = orch.add_download(url, "test2.bin", "/tmp");
     assert(!id1.empty() && !id2.empty());
-    assert(id1 != id2);
+    assert(id1 == id2); // Deduplication in effect
+
+    // Distinct URLs produce distinct IDs
+    std::string id3 = orch.add_download("https://speed.cloudflare.com/__down?bytes=2048", "test3.bin", "/tmp");
+    assert(!id3.empty() && id3 != id1);
 
     orch.delete_download(id1, false);
-    orch.delete_download(id2, false);
+    orch.delete_download(id3, false);
     fs::remove(test_db);
     std::cout << "[PASS] Orchestrator edge cases passed!\n" << std::endl;
 }
