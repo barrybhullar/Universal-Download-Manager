@@ -1,0 +1,470 @@
+const UDM_API = 'http://127.0.0.1:41785';
+
+// In-memory media registry: tabId -> Array of MediaItems
+const tabMedia = new Map();
+
+// Known video & audio extensions
+const MEDIA_EXTENSIONS = [
+    '.mp4', '.m4v', '.webm', '.mkv', '.flv', '.avi', '.mov', '.wmv',
+    '.m3u8', '.ts',
+    '.mp3', '.m4a', '.aac', '.flac', '.wav', '.ogg', '.opus'
+];
+
+function cleanStreamUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return '';
+    try {
+        const u = new URL(rawUrl);
+        u.searchParams.delete('range');
+        u.searchParams.delete('rn');
+        u.searchParams.delete('sq');
+        return u.toString();
+    } catch (_) {
+        return rawUrl.replace(/&range=[^&]*/g, '').replace(/&rn=[^&]*/g, '').replace(/&sq=[^&]*/g, '');
+    }
+}
+
+// ─── YouTube-specific URL patterns ──────────────────────────────────────────
+// YouTube serves video via googlevideo.com with videoplayback endpoint
+function isYouTubeVideoUrl(url) {
+    if (!url) return false;
+    return (
+        url.includes('googlevideo.com/videoplayback') ||
+        url.includes('youtube.com/videoplayback') ||
+        (url.includes('videoplayback') && (url.includes('mime=video') || url.includes('mime=audio')))
+    );
+}
+
+function isMediaUrl(url) {
+    if (!url || typeof url !== 'string') return false;
+    // IMPORTANT: skip blob:/data: – these are internal MSE wrapper URLs, NOT the actual stream
+    if (url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('chrome-extension:')) return false;
+    const cleanUrl = url.split('?')[0].toLowerCase();
+    return MEDIA_EXTENSIONS.some(ext => cleanUrl.endsWith(ext)) ||
+           isYouTubeVideoUrl(url) ||
+           url.includes('mime=video') ||
+           url.includes('mime=audio') ||
+           url.includes('.m3u8');
+}
+
+function getMediaExtension(url, contentType = '') {
+    const cleanUrl = url.split('?')[0].toLowerCase();
+    for (const ext of MEDIA_EXTENSIONS) {
+        if (cleanUrl.endsWith(ext)) return ext.slice(1);
+    }
+    if (contentType.includes('mpegurl') || url.includes('.m3u8')) return 'm3u8';
+    if (contentType.includes('video/mp4')) return 'mp4';
+    if (contentType.includes('video/webm')) return 'webm';
+    if (contentType.includes('audio/mp3') || contentType.includes('audio/mpeg')) return 'mp3';
+    if (contentType.includes('audio/mp4') || contentType.includes('audio/m4a')) return 'm4a';
+    if (contentType.includes('video/')) return 'mp4';
+    if (contentType.includes('audio/')) return 'mp3';
+    // YouTube-specific: determine format from mime= param
+    if (url.includes('mime=video%2Fmp4') || url.includes('mime=video/mp4')) return 'mp4';
+    if (url.includes('mime=video%2Fwebm') || url.includes('mime=video/webm')) return 'webm';
+    if (url.includes('mime=audio%2Fmp4') || url.includes('mime=audio/mp4')) return 'm4a';
+    if (url.includes('mime=audio%2Fwebm') || url.includes('mime=audio/webm')) return 'webm';
+    return 'mp4';
+}
+
+function cleanMediaTitle(rawTitle, fallback = 'Media_Download') {
+    if (!rawTitle || typeof rawTitle !== 'string') return fallback;
+    let title = rawTitle.trim();
+    // Strip common website brand suffixes
+    title = title.replace(/\s*[-–—|]\s*(YouTube|Vimeo|Dailymotion|TikTok|Instagram|Facebook|Twitter|X|SoundCloud|Reddit).*/i, '');
+    // Strip illegal filename characters: \ / : * ? " < > |
+    title = title.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim();
+    return title || fallback;
+}
+
+// ─── Resolve quality label from YouTube URL params ───────────────────────────
+function getYouTubeQualityLabel(url) {
+    try {
+        const u = new URL(url);
+        const itag = u.searchParams.get('itag') || '';
+        const quality = u.searchParams.get('quality') || u.searchParams.get('quality_label') || '';
+        const mime = decodeURIComponent(u.searchParams.get('mime') || u.searchParams.get('mime_type') || '');
+
+        // Common itag -> quality map
+        const itagMap = {
+            '22': '720p', '137': '1080p', '248': '1080p_webm',
+            '136': '720p', '247': '720p_webm', '135': '480p',
+            '244': '480p_webm', '134': '360p', '243': '360p_webm',
+            '133': '240p', '242': '240p_webm', '160': '144p',
+            '278': '144p_webm', '140': '128kbps_aac', '251': '160kbps_opus',
+            '18': '360p_mp4', '43': '360p_webm', '36': '240p_3gp',
+            '17': '144p_3gp', '139': '48kbps', '141': '256kbps'
+        };
+
+        if (itag && itagMap[itag]) return itagMap[itag];
+        if (quality) return quality;
+        if (mime.includes('audio')) return 'audio';
+        return 'video';
+    } catch (_) {
+        return 'video';
+    }
+}
+
+// ─── Track best (highest quality) YouTube streams per tab ────────────────────
+// Maps tabId -> Map<videoId, { video: item, audio: item }>
+const youtubeStreams = new Map();
+
+function getYouTubeVideoId(url) {
+    try {
+        const u = new URL(url);
+        return u.searchParams.get('id') || u.searchParams.get('video_id') || '';
+    } catch (_) { return ''; }
+}
+
+function getItagNumber(url) {
+    try {
+        return parseInt(new URL(url).searchParams.get('itag') || '0', 10);
+    } catch (_) { return 0; }
+}
+
+// High-quality video itags (no audio stream — DASH)
+const DASH_VIDEO_ITAGS = new Set([137,248,399,136,247,398,135,244,397,134,243,396,133,242,395,160,278,394]);
+// Audio itags
+const DASH_AUDIO_ITAGS = new Set([140,141,171,251,250,249,256,258,139]);
+// Muxed (video+audio) itags
+const MUXED_ITAGS     = new Set([22,18,43,36,17]);
+
+// 1. Setup Context Menus on install
+chrome.runtime.onInstalled.addListener(() => {
+    chrome.contextMenus.create({
+        id: 'udm-link',
+        title: '⚡ Download Link with UDM',
+        contexts: ['link']
+    });
+
+    chrome.contextMenus.create({
+        id: 'udm-media',
+        title: '⚡ Download Media with UDM',
+        contexts: ['video', 'audio']
+    });
+
+    chrome.contextMenus.create({
+        id: 'udm-selection',
+        title: '🧲 Download Magnet / Torrent with UDM',
+        contexts: ['selection']
+    });
+
+    chrome.contextMenus.create({
+        id: 'udm-page',
+        title: '⚡ Download Page Media with UDM',
+        contexts: ['page']
+    });
+});
+
+// Handle Context Menu clicks
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+    if (info.menuItemId === 'udm-link' && info.linkUrl) {
+        if (info.linkUrl.startsWith('magnet:')) {
+            await sendTorrentToApp(info.linkUrl);
+        } else {
+            await sendDownloadToApp(info.linkUrl);
+        }
+    } else if (info.menuItemId === 'udm-media' && info.srcUrl) {
+        await sendDownloadToApp(info.srcUrl);
+    } else if (info.menuItemId === 'udm-selection' && info.selectionText) {
+        const text = info.selectionText.trim();
+        if (text.startsWith('magnet:') || text.length === 40 || text.length === 32) {
+            await sendTorrentToApp(text.startsWith('magnet:') ? text : `magnet:?xt=urn:btih:${text}`);
+        } else if (text.startsWith('http://') || text.startsWith('https://')) {
+            await sendDownloadToApp(text);
+        }
+    } else if (info.menuItemId === 'udm-page' && tab && tab.url) {
+        await sendDownloadToApp(tab.url, tab.title || '');
+    }
+});
+
+// 2. Network-level Media Sniffer (IDM-style stream detection)
+chrome.webRequest.onHeadersReceived.addListener(
+    (details) => {
+        if (details.tabId <= 0) return;
+        const url = details.url;
+        if (!url || url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('chrome-extension:')) return;
+
+        let isMedia = isMediaUrl(url);
+        let contentType = '';
+        let contentLength = 0;
+
+        if (details.responseHeaders) {
+            for (const h of details.responseHeaders) {
+                const name = h.name.toLowerCase();
+                if (name === 'content-type') {
+                    contentType = h.value ? h.value.toLowerCase() : '';
+                    if (contentType.startsWith('video/') || contentType.startsWith('audio/') || contentType.includes('mpegurl')) {
+                        isMedia = true;
+                    }
+                } else if (name === 'content-length') {
+                    contentLength = parseInt(h.value, 10) || 0;
+                }
+            }
+        }
+
+        if (!isMedia) return;
+
+        // Skip tiny analytics/ad fragments (< 128KB, except m3u8 playlists)
+        const ext = getMediaExtension(url, contentType);
+        if (contentLength > 0 && contentLength < 131072 && ext !== 'm3u8') return;
+
+        chrome.tabs.get(details.tabId, (tab) => {
+            if (chrome.runtime.lastError || !tab) return;
+
+            const isAudio = contentType.startsWith('audio/') ||
+                            url.includes('mime=audio') ||
+                            ['mp3', 'm4a', 'aac', 'flac', 'wav', 'ogg', 'opus'].includes(ext);
+            const mediaType = isAudio ? 'audio' : 'video';
+            const cleanTitle = cleanMediaTitle(tab.title, isAudio ? 'Audio_Download' : 'Video_Download');
+            const sanitizedUrl = cleanStreamUrl(url);
+
+            // ── YouTube: collect DASH streams and expose best quality ──────────
+            if (isYouTubeVideoUrl(url)) {
+                const itag = getItagNumber(url);
+                const qualLabel = getYouTubeQualityLabel(url);
+                const isDashVideo = DASH_VIDEO_ITAGS.has(itag);
+                const isDashAudio = DASH_AUDIO_ITAGS.has(itag);
+                const isMuxed    = MUXED_ITAGS.has(itag) || (!isDashVideo && !isDashAudio);
+
+                const streamItem = {
+                    id: 'yt_' + Math.random().toString(36).substring(2, 9),
+                    url: sanitizedUrl,
+                    title: cleanTitle,
+                    filename: `${cleanTitle} [${qualLabel}].${ext}`,
+                    ext: ext.toUpperCase(),
+                    type: mediaType,
+                    sizeBytes: contentLength,
+                    qualityLabel: qualLabel,
+                    itag: itag,
+                    detectedAt: Date.now(),
+                    isYouTube: true,
+                    isDashVideo,
+                    isDashAudio,
+                    isMuxed
+                };
+
+                registerDetectedMedia(details.tabId, streamItem);
+                return;
+            }
+
+            // ── Generic media ──────────────────────────────────────────────────
+            const filename = `${cleanTitle}.${ext}`;
+            registerDetectedMedia(details.tabId, {
+                id: 'm_' + Math.random().toString(36).substring(2, 9),
+                url: sanitizedUrl,
+                title: cleanTitle,
+                filename: filename,
+                ext: ext.toUpperCase(),
+                type: mediaType,
+                sizeBytes: contentLength,
+                detectedAt: Date.now()
+            });
+        });
+    },
+    { urls: ['<all_urls>'] },
+    ['responseHeaders']
+);
+
+function registerDetectedMedia(tabId, item) {
+    if (!tabMedia.has(tabId)) {
+        tabMedia.set(tabId, []);
+    }
+    const list = tabMedia.get(tabId);
+
+    // Deduplicate identical or query-variant URLs
+    if (item.isYouTube) {
+        const key = `${item.type}_${item.itag || item.qualityLabel || item.url.split('?')[0]}`;
+        if (list.some(m => m.isYouTube && `${m.type}_${m.itag || m.qualityLabel || m.url.split('?')[0]}` === key)) return;
+    } else {
+        const baseNew = item.url.split('?')[0];
+        if (list.some(m => m.url === item.url || (!m.isYouTube && m.url.split('?')[0] === baseNew))) return;
+    }
+
+    list.push(item);
+
+    // Update action badge with total count
+    chrome.action.setBadgeText({ text: String(list.length), tabId: tabId });
+    chrome.action.setBadgeBackgroundColor({ color: '#06b6d4', tabId: tabId });
+
+    // Notify content script in active tab to show the floating UDM panel
+    chrome.tabs.sendMessage(tabId, {
+        action: 'mediaDetected',
+        media: item,
+        totalCount: list.length
+    }).catch(() => {
+        // Tab might be still loading or restricted
+    });
+}
+
+// 3. Clear detected media when tab refreshes / closes
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    if (changeInfo.status === 'loading') {
+        tabMedia.delete(tabId);
+        youtubeStreams.delete(tabId);
+        chrome.action.setBadgeText({ text: '', tabId: tabId });
+    }
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+    tabMedia.delete(tabId);
+    youtubeStreams.delete(tabId);
+});
+
+// 4. Intercept browser downloads if matching capture_file_types or auto-capture enabled
+chrome.downloads.onCreated.addListener(async (downloadItem) => {
+    const { autoCapture, capture_file_types } = await chrome.storage.local.get({
+        autoCapture: false,
+        capture_file_types: 'EXE ZIP RAR 7Z DMG ISO TAR GZ PKG BIN APK MSI PDF DOC DOCX XLS XLSX PPT PPTX TORRENT'
+    });
+
+    const url = downloadItem.finalUrl || downloadItem.url;
+    if (!url || url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('chrome-extension:')) return;
+
+    let fn = (downloadItem.filename || '').split(/[/\\]/).pop().toLowerCase();
+    let urlPath = url.split('?')[0].toLowerCase();
+
+    // Check if filename or URL matches any extension in user's capture_file_types
+    const exts = (capture_file_types || '').toLowerCase().split(/\s+/).filter(Boolean);
+    const matchesExt = exts.some(ext => fn.endsWith('.' + ext) || urlPath.endsWith('.' + ext));
+
+    if (!matchesExt && !autoCapture) return;
+
+    const isAppRunning = await checkAppHealth();
+    if (!isAppRunning) return;
+
+    // Cancel Chrome download and forward to UDM
+    try {
+        await chrome.downloads.cancel(downloadItem.id);
+        await chrome.downloads.erase({ id: downloadItem.id });
+    } catch (_) {}
+
+    let origFn = downloadItem.filename || '';
+    if (origFn.includes('/') || origFn.includes('\\')) {
+        origFn = origFn.split(/[/\\]/).pop();
+    }
+    await sendDownloadToApp(url, origFn);
+});
+
+// URL debounce cache to prevent duplicate download triggers
+const recentSentUrls = new Map();
+
+// 5. Send direct download to UDM Desktop Application
+async function sendDownloadToApp(url, filename = '', sizeBytes = 0) {
+    if (!url) return { success: false, error: 'Empty URL' };
+    const now = Date.now();
+    const lastSent = recentSentUrls.get(url);
+    if (lastSent && (now - lastSent) < 5000) {
+        console.log('[UDM] Debounced duplicate download request within 5s:', url);
+        return { success: true, debounced: true };
+    }
+    recentSentUrls.set(url, now);
+    for (const [u, ts] of recentSentUrls.entries()) {
+        if (now - ts > 20000) recentSentUrls.delete(u);
+    }
+
+    try {
+        const res = await fetch(`${UDM_API}/add-download`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                url,
+                filename: filename || '',
+                destination: null,
+                sizeBytes: sizeBytes || 0
+            })
+        });
+        const data = await res.json();
+        if (data.id || data.filename) {
+            notifyUser('Download Started!', `Added "${data.filename || filename || 'File'}" to UDM.`);
+            return { success: true, data };
+        } else {
+            notifyUser('UDM Error', data.error || 'Failed to start download.');
+            return { success: false, error: data.error };
+        }
+    } catch (err) {
+        notifyUser('UDM Offline', 'Please launch Universal Downloader Manager from /Applications.');
+        return { success: false, error: 'App not running' };
+    }
+}
+
+// 6. Send torrent / magnet to UDM Desktop Application
+async function sendTorrentToApp(magnetUrl) {
+    try {
+        const res = await fetch(`${UDM_API}/add-torrent`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ torrentId: magnetUrl })
+        });
+        const data = await res.json();
+        if (data.id || data.success) {
+            notifyUser('Torrent Added!', `Added to UDM download queue.`);
+            return { success: true };
+        } else {
+            notifyUser('UDM Error', data.error || 'Failed to add torrent.');
+            return { success: false, error: data.error };
+        }
+    } catch (err) {
+        notifyUser('UDM Offline', 'Please launch Universal Downloader Manager first.');
+        return { success: false, error: 'App not running' };
+    }
+}
+
+async function checkAppHealth() {
+    try {
+        const res = await fetch(`${UDM_API}/health`, { signal: AbortSignal.timeout(1500) });
+        const data = await res.json();
+        const isOk = data && (
+            data.status === 'ok' ||
+            data.app === 'Universal Downloader Manager' ||
+            data.app === 'TurboBond'   // backward compat
+        );
+        if (isOk && data.capture_file_types) {
+            chrome.storage.local.set({ capture_file_types: data.capture_file_types });
+        }
+        return isOk;
+    } catch (_) {
+        return false;
+    }
+}
+
+// Periodically sync settings from desktop app
+checkAppHealth();
+setInterval(checkAppHealth, 15000);
+
+function notifyUser(title, message) {
+    chrome.notifications.create({
+        type: 'basic',
+        iconUrl: 'icons/icon128.png',
+        title: `UDM: ${title}`,
+        message: message
+    });
+}
+
+// 7. Message listener from popup / content scripts
+chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
+    if (req.action === 'sendDownload') {
+        sendDownloadToApp(req.url, req.filename, req.sizeBytes).then(res => sendResponse(res));
+        return true;
+    }
+    if (req.action === 'sendTorrent') {
+        sendTorrentToApp(req.magnet).then(res => sendResponse(res));
+        return true;
+    }
+    if (req.action === 'checkHealth') {
+        checkAppHealth().then(status => sendResponse({ isRunning: status }));
+        return true;
+    }
+    if (req.action === 'getTabMedia') {
+        const tabId = req.tabId || (sender.tab ? sender.tab.id : null);
+        const mediaList = tabId ? (tabMedia.get(tabId) || []) : [];
+        sendResponse({ media: mediaList });
+        return true;
+    }
+    if (req.action === 'mediaDetectedFromDOM') {
+        if (sender.tab && sender.tab.id) {
+            registerDetectedMedia(sender.tab.id, req.media);
+        }
+        sendResponse({ ok: true });
+        return true;
+    }
+});

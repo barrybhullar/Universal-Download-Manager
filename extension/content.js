@@ -1,0 +1,785 @@
+// UDM Content Script: Media detection, sleek icon-only floating download trigger, and download interceptor
+
+(function () {
+    if (window.__udm_injected) return;
+    window.__udm_injected = true;
+
+    // Track detected media items on this page
+    const detectedStreams = new Map();
+    let latestYouTubeFormats = null;
+    let isAutoCaptureEnabled = true;
+    let activeVideoStream = null;
+    let activeAudioStream = null;
+    const streamByQuality = new Map();
+
+    function recordStream(mediaItem) {
+        if (!mediaItem || !mediaItem.url) return;
+        if (mediaItem.url.startsWith('blob:') || mediaItem.url.startsWith('data:')) return;
+
+        detectedStreams.set(mediaItem.url, mediaItem);
+        if (mediaItem.type === 'audio') {
+            activeAudioStream = mediaItem;
+        } else {
+            activeVideoStream = mediaItem;
+        }
+        if (mediaItem.qualityLabel) {
+            streamByQuality.set(mediaItem.qualityLabel, mediaItem);
+        }
+    }
+
+    // Load user settings
+    chrome.storage.local.get({ autoMediaPanel: true }, (res) => {
+        isAutoCaptureEnabled = res.autoMediaPanel !== false;
+    });
+
+    // Inject document_sniffer.js into webpage context for direct YouTube player & stream hooking
+    try {
+        const s = document.createElement('script');
+        s.src = chrome.runtime.getURL('document_sniffer.js');
+        s.onload = () => s.remove();
+        (document.head || document.documentElement).appendChild(s);
+    } catch (_) {}
+
+    function formatBytes(bytes) {
+        if (!bytes || bytes <= 0) return '';
+        if (bytes >= 1073741824) return (bytes / 1073741824).toFixed(1) + ' GB';
+        if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + ' MB';
+        if (bytes >= 1024) return (bytes / 1024).toFixed(0) + ' KB';
+        return bytes + ' B';
+    }
+
+    // Clean page title for proper media filename
+    function getCleanPageTitle(mediaType = 'video') {
+        let title = '';
+
+        // 1. YouTube specific
+        const ytTitle = document.querySelector('h1.ytd-watch-metadata yt-formatted-string') ||
+                        document.querySelector('#title h1') ||
+                        document.querySelector('.ytp-title-link');
+        if (ytTitle && ytTitle.innerText) {
+            title = ytTitle.innerText.trim();
+        }
+
+        // 2. OpenGraph or Twitter meta
+        if (!title) {
+            const ogTitle = document.querySelector('meta[property="og:title"]') ||
+                            document.querySelector('meta[name="twitter:title"]');
+            if (ogTitle && ogTitle.content) {
+                title = ogTitle.content.trim();
+            }
+        }
+
+        // 3. Document title fallback
+        if (!title && document.title) {
+            title = document.title.trim();
+        }
+
+        if (!title) {
+            title = mediaType === 'audio' ? 'Audio_Download' : 'Video_Download';
+        }
+
+        // Strip common site brand suffixes
+        title = title.replace(/\s*[-–—|]\s*(YouTube|Vimeo|Dailymotion|TikTok|Instagram|Facebook|Twitter|X|SoundCloud|Reddit).*/i, '');
+        // Strip illegal filename characters
+        title = title.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim();
+        return title;
+    }
+
+    // Listen for media detected from page-level document_sniffer.js
+    window.addEventListener('message', (event) => {
+        if (!event.data || event.data.source !== 'UDM_SNIFFER') return;
+
+        if (event.data.type === 'YOUTUBE_FORMATS_DETECTED') {
+            latestYouTubeFormats = event.data;
+            if (event.data.formats) {
+                event.data.formats.forEach((f) => {
+                    if (f.url && !f.url.startsWith('blob:') && !f.url.startsWith('data:')) {
+                        recordStream({
+                            url: f.url,
+                            type: f.type,
+                            qualityLabel: f.quality,
+                            sizeBytes: f.sizeBytes
+                        });
+                    }
+                });
+            }
+            const activePlayer = document.querySelector('video#movie_player, .html5-video-player video, video');
+            if (activePlayer) {
+                showFloatingDownloadBar(activePlayer, null, false);
+            }
+            return;
+        }
+
+        if (event.data.type === 'MEDIA_DETECTED') {
+            const { url, mediaType, quality } = event.data;
+            if (!url || url.startsWith('blob:') || url.startsWith('data:') || detectedStreams.has(url)) return;
+
+            const cleanTitle = getCleanPageTitle(mediaType);
+            const ext = mediaType === 'audio' ? 'mp3' : 'mp4';
+            const mediaItem = {
+                id: 'sniff_' + Math.random().toString(36).substring(2, 9),
+                url: url,
+                title: cleanTitle,
+                filename: quality ? `${cleanTitle} [${quality}].${ext}` : `${cleanTitle}.${ext}`,
+                ext: ext.toUpperCase(),
+                type: mediaType,
+                qualityLabel: quality,
+                sizeBytes: 0,
+                detectedAt: Date.now()
+            };
+
+            recordStream(mediaItem);
+
+            try {
+                chrome.runtime.sendMessage({
+                    action: 'mediaDetectedFromDOM',
+                    media: mediaItem
+                });
+            } catch (_) {}
+
+            const activeMedia = document.querySelector('video, audio');
+            if (activeMedia) {
+                showFloatingDownloadBar(activeMedia, mediaItem, mediaType === 'audio');
+            }
+        }
+    });
+
+    // 1. DOM Video & Audio Observer (Strictly ignore images and non-media)
+    function scanAndHookMediaElements() {
+        const mediaElements = document.querySelectorAll('video, audio');
+        mediaElements.forEach((el) => hookMediaElement(el));
+    }
+
+    function hookMediaElement(mediaEl) {
+        if (mediaEl.dataset.udmHooked) return;
+        mediaEl.dataset.udmHooked = 'true';
+
+        const isAudio = mediaEl.tagName.toLowerCase() === 'audio';
+
+        const onMediaActive = () => {
+            // Ignore tiny elements (tracking beacons, invisible audio tags)
+            if (!isAudio) {
+                const rect = mediaEl.getBoundingClientRect();
+                if (rect.width > 0 && rect.height > 0 && (rect.width < 140 || rect.height < 90)) {
+                    return;
+                }
+            }
+
+            const src = mediaEl.currentSrc || mediaEl.src || (mediaEl.querySelector('source') ? mediaEl.querySelector('source').src : '');
+            if (!src || src.startsWith('blob:') || src.startsWith('data:')) {
+                showFloatingDownloadBar(mediaEl, null, isAudio);
+                return;
+            }
+
+            const cleanTitle = getCleanPageTitle(isAudio ? 'audio' : 'video');
+            const ext = isAudio ? 'mp3' : 'mp4';
+            const filename = `${cleanTitle}.${ext}`;
+
+            const mediaItem = {
+                id: 'dom_' + Math.random().toString(36).substring(2, 9),
+                url: src,
+                title: cleanTitle,
+                filename: filename,
+                ext: ext.toUpperCase(),
+                type: isAudio ? 'audio' : 'video',
+                sizeBytes: 0,
+                detectedAt: Date.now()
+            };
+
+            recordStream(mediaItem);
+
+            try {
+                chrome.runtime.sendMessage({
+                    action: 'mediaDetectedFromDOM',
+                    media: mediaItem
+                });
+            } catch (_) {}
+
+            showFloatingDownloadBar(mediaEl, mediaItem, isAudio);
+        };
+
+        mediaEl.addEventListener('play', onMediaActive);
+        mediaEl.addEventListener('loadeddata', onMediaActive);
+        mediaEl.addEventListener('canplay', onMediaActive);
+
+        if (!mediaEl.paused && mediaEl.readyState >= 2) {
+            onMediaActive();
+        }
+    }
+
+    // 2. Icon-Only Floating Download Trigger with Click-Only Dropdown
+    function showFloatingDownloadBar(mediaEl, mediaItem, isAudio) {
+        if (!isAutoCaptureEnabled) return;
+        if (!document.body) return;
+
+        // Prevent duplicate buttons for same media element
+        if (mediaEl && mediaEl._udmBarAttached) {
+            // If we now have updated YouTube formats, refresh the formats menu if present
+            if (mediaEl._udmBarElement && latestYouTubeFormats) {
+                refreshDropdownFormats(mediaEl._udmBarElement, mediaEl, mediaItem, isAudio);
+            }
+            return;
+        }
+
+        const bar = document.createElement('div');
+        bar.className = 'udm-video-trigger-container';
+        if (mediaEl) {
+            mediaEl._udmBarAttached = true;
+            mediaEl._udmBarElement = bar;
+        }
+
+        bar.innerHTML = `
+            <div class="udm-icon-pill" title="UDM: Click to view available download resolutions & formats">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
+                    <circle cx="12" cy="12" r="11" fill="url(#udm_pill_grad)" stroke="rgba(255,255,255,0.3)" stroke-width="1.2"/>
+                    <path d="M12 6v8m0 0l-3.5-3.5M12 14l3.5-3.5M6 17.5h12" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+                    <defs>
+                        <linearGradient id="udm_pill_grad" x1="0%" y1="0%" x2="100%" y2="100%">
+                            <stop offset="0%" stop-color="#0284c7"/>
+                            <stop offset="100%" stop-color="#0369a1"/>
+                        </linearGradient>
+                    </defs>
+                </svg>
+            </div>
+
+            <div class="udm-dropdown-menu">
+                <div class="udm-menu-header">
+                    <div class="udm-menu-title" title="${getCleanPageTitle(isAudio ? 'audio' : 'video')}">
+                        ${getCleanPageTitle(isAudio ? 'audio' : 'video')}
+                    </div>
+                    <div class="udm-menu-close" title="Close">✕</div>
+                </div>
+                <div class="udm-format-list">
+                    <!-- Formats rendered dynamically -->
+                </div>
+            </div>
+        `;
+
+        bar.style.cssText = `
+            position: fixed;
+            z-index: 2147483647;
+            display: flex;
+            flex-direction: column;
+            align-items: flex-end;
+            user-select: none;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            line-height: 1.3;
+        `;
+
+        // Inject Styles once
+        if (!document.getElementById('udm-trigger-styles')) {
+            const styleTag = document.createElement('style');
+            styleTag.id = 'udm-trigger-styles';
+            styleTag.innerHTML = `
+                .udm-icon-pill {
+                    width: 32px;
+                    height: 32px;
+                    border-radius: 8px;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    background: rgba(15, 23, 42, 0.85);
+                    -webkit-backdrop-filter: blur(12px);
+                    backdrop-filter: blur(12px);
+                    border: 1px solid rgba(56, 189, 248, 0.4);
+                    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+                    cursor: pointer;
+                    transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+                }
+                .udm-icon-pill:hover {
+                    transform: scale(1.08);
+                    border-color: #38bdf8;
+                    background: rgba(15, 23, 42, 0.98);
+                    box-shadow: 0 6px 16px rgba(2, 132, 199, 0.45);
+                }
+                .udm-icon-pill:active {
+                    transform: scale(0.96);
+                }
+                .udm-dropdown-menu {
+                    display: none;
+                    margin-top: 4px;
+                    width: 380px;
+                    background: #111827;
+                    border: 1px solid rgba(56, 189, 248, 0.35);
+                    border-radius: 10px;
+                    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65), 0 0 15px rgba(2, 132, 199, 0.2);
+                    padding: 8px 0;
+                    color: #e2e8f0;
+                    font-size: 12px;
+                    text-align: left;
+                    box-sizing: border-box;
+                    max-height: 420px;
+                    overflow-y: auto;
+                }
+                .udm-video-trigger-container.dropdown-open .udm-dropdown-menu {
+                    display: block;
+                    animation: udmFadeIn 0.18s ease-out;
+                }
+                @keyframes udmFadeIn {
+                    from { opacity: 0; transform: translateY(-6px); }
+                    to { opacity: 1; transform: translateY(0); }
+                }
+                .udm-menu-header {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    padding: 4px 12px 8px 12px;
+                    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+                }
+                .udm-menu-title {
+                    font-weight: 600;
+                    font-size: 11.5px;
+                    color: #94a3b8;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    max-width: 320px;
+                }
+                .udm-menu-close {
+                    font-size: 12px;
+                    color: #64748b;
+                    cursor: pointer;
+                    padding: 2px 4px;
+                    border-radius: 4px;
+                }
+                .udm-menu-close:hover {
+                    color: #ef4444;
+                    background: rgba(239, 68, 68, 0.15);
+                }
+                .udm-menu-category {
+                    font-size: 10px;
+                    font-weight: 700;
+                    color: #38bdf8;
+                    letter-spacing: 0.5px;
+                    padding: 6px 12px 2px 12px;
+                    text-transform: uppercase;
+                }
+                .udm-format-item {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    padding: 7px 12px;
+                    cursor: pointer;
+                    transition: background 0.12s ease;
+                }
+                .udm-format-item:hover {
+                    background: rgba(2, 132, 199, 0.22);
+                    color: #ffffff;
+                }
+                .udm-format-left {
+                    display: flex;
+                    align-items: center;
+                    gap: 8px;
+                }
+                .udm-format-badge {
+                    font-size: 9.5px;
+                    font-weight: 700;
+                    padding: 2px 6px;
+                    border-radius: 4px;
+                    background: #1e293b;
+                    color: #38bdf8;
+                    border: 1px solid rgba(56, 189, 248, 0.3);
+                }
+                .udm-format-badge.audio {
+                    color: #a855f7;
+                    border-color: rgba(168, 85, 247, 0.3);
+                }
+                .udm-format-badge.wav {
+                    color: #10b981;
+                    border-color: rgba(16, 185, 129, 0.3);
+                }
+                .udm-format-name {
+                    font-weight: 500;
+                    font-size: 12px;
+                }
+                .udm-format-size {
+                    font-size: 11px;
+                    color: #64748b;
+                    font-family: monospace;
+                }
+                .udm-menu-sep {
+                    height: 1px;
+                    background: rgba(255, 255, 255, 0.08);
+                    margin: 4px 0;
+                }
+            `;
+            document.head.appendChild(styleTag);
+        }
+
+        // POSITIONING: Anchor at the top-right corner of the video
+        function updatePosition() {
+            if (!bar.isConnected) return;
+            if (!mediaEl || !document.contains(mediaEl)) {
+                bar.remove();
+                return;
+            }
+
+            const rect = mediaEl.getBoundingClientRect();
+            if (rect.width < 100 || rect.height < 70 || rect.bottom < 0 || rect.top > window.innerHeight) {
+                bar.style.display = 'none';
+                return;
+            }
+
+            bar.style.display = 'flex';
+            let topPos = rect.top + 10;
+            if (topPos < 10) topPos = 10;
+            const rightPos = Math.max(10, window.innerWidth - rect.right + 10);
+
+            bar.style.top = `${topPos}px`;
+            bar.style.right = `${rightPos}px`;
+        }
+
+        window.addEventListener('scroll', updatePosition, { passive: true });
+        window.addEventListener('resize', updatePosition, { passive: true });
+        setTimeout(updatePosition, 50);
+
+        // Click on icon toggles dropdown; NEVER open on mouse hover!
+        const pill = bar.querySelector('.udm-icon-pill');
+        pill.addEventListener('click', (e) => {
+            e.stopPropagation();
+            refreshDropdownFormats(bar, mediaEl, mediaItem, isAudio);
+            bar.classList.toggle('dropdown-open');
+        });
+
+        // Close button inside dropdown
+        bar.querySelector('.udm-menu-close').addEventListener('click', (e) => {
+            e.stopPropagation();
+            bar.classList.remove('dropdown-open');
+        });
+
+        // Click outside closes dropdown
+        document.addEventListener('click', (e) => {
+            if (!bar.contains(e.target)) {
+                bar.classList.remove('dropdown-open');
+            }
+        });
+
+        // Render initial formats
+        refreshDropdownFormats(bar, mediaEl, mediaItem, isAudio);
+        document.body.appendChild(bar);
+        updatePosition();
+    }
+
+    // Populate or update the list of available resolutions & audio formats
+    function refreshDropdownFormats(bar, mediaEl, mediaItem, isAudio) {
+        const listContainer = bar.querySelector('.udm-format-list');
+        if (!listContainer) return;
+
+        const title = getCleanPageTitle(isAudio ? 'audio' : 'video');
+        const titleEl = bar.querySelector('.udm-menu-title');
+        if (titleEl) {
+            titleEl.innerText = title;
+            titleEl.title = title;
+        }
+
+        let html = '';
+
+        // Determine download source URLs
+        const defaultStreamUrl = (mediaItem && mediaItem.url && !mediaItem.url.startsWith('blob:') && !mediaItem.url.startsWith('data:')) ? mediaItem.url :
+                                (activeVideoStream ? activeVideoStream.url : '');
+        const defaultAudioUrl = (activeAudioStream && activeAudioStream.url) ? activeAudioStream.url : defaultStreamUrl;
+
+        // ── 1. Video Resolutions ─────────────────────────────────────────────
+        if (!isAudio) {
+            html += `<div class="udm-menu-category">Video Resolutions</div>`;
+
+            if (latestYouTubeFormats && latestYouTubeFormats.formats && latestYouTubeFormats.formats.length > 0) {
+                // Real YouTube resolutions extracted directly from player response
+                const videoFormats = latestYouTubeFormats.formats.filter(f => f.type === 'video');
+                // Standard quality order
+                const qualityWeight = {
+                    '2160p': 1, '1440p': 2, '1080p': 3, '720p': 4,
+                    '480p': 5, '360p': 6, '240p': 7, '144p': 8
+                };
+                videoFormats.sort((a, b) => (qualityWeight[a.quality] || 99) - (qualityWeight[b.quality] || 99));
+
+                if (videoFormats.length > 0) {
+                    videoFormats.forEach((f) => {
+                        const matchedStream = streamByQuality.get(f.quality);
+                        const streamUrl = (f.url && !f.url.startsWith('blob:') && !f.url.startsWith('data:')) ? f.url :
+                                          (matchedStream ? matchedStream.url : defaultStreamUrl);
+                        const streamSize = f.sizeBytes || (matchedStream ? matchedStream.sizeBytes : 0);
+                        const sizeStr = formatBytes(streamSize);
+                        html += `
+                            <div class="udm-format-item" data-type="video" data-url="${streamUrl}" data-size="${streamSize}" data-quality="${f.quality}" data-ext="${f.ext || 'mp4'}">
+                                <div class="udm-format-left">
+                                    <span class="udm-format-badge">${f.quality}</span>
+                                    <span class="udm-format-name">${f.quality} (${(f.ext || 'mp4').toUpperCase()})</span>
+                                </div>
+                                <span class="udm-format-size">${sizeStr}</span>
+                            </div>
+                        `;
+                    });
+                } else {
+                    html += getGenericVideoFormatsHtml(defaultStreamUrl);
+                }
+            } else {
+                html += getGenericVideoFormatsHtml(defaultStreamUrl);
+            }
+
+            html += `<div class="udm-menu-sep"></div>`;
+        }
+
+        // ── 2. Audio Formats (Including WAV Lossless Audio) ───────────────────
+        html += `<div class="udm-menu-category">Audio & Music Formats</div>`;
+        let dur = 0;
+        if (latestYouTubeFormats && latestYouTubeFormats.durationSec) {
+            dur = latestYouTubeFormats.durationSec;
+        } else if (targetEl && !isNaN(targetEl.duration) && targetEl.duration > 0) {
+            dur = targetEl.duration;
+        }
+
+        const baseAudioBytes = activeAudioStream ? (activeAudioStream.sizeBytes || 0) : (dur > 0 ? Math.round(dur * 16000) : 0);
+        const wavBytes = dur > 0 ? Math.round(dur * 176400) : (baseAudioBytes > 0 ? baseAudioBytes * 10 : 0);
+        const mp3Bytes = dur > 0 ? Math.round(dur * 40000) : (baseAudioBytes > 0 ? Math.round(baseAudioBytes * 2.5) : 0);
+        const m4aBytes = baseAudioBytes;
+
+        const wavSizeStr = formatBytes(wavBytes);
+        const mp3SizeStr = formatBytes(mp3Bytes);
+        const m4aSizeStr = formatBytes(m4aBytes);
+
+        // Lossless WAV Option (Explicit user request)
+        html += `
+            <div class="udm-format-item" data-type="audio" data-url="${defaultAudioUrl}" data-size="${wavBytes}" data-quality="Lossless" data-ext="wav">
+                <div class="udm-format-left">
+                    <span class="udm-format-badge wav">WAV</span>
+                    <span class="udm-format-name">Wave Lossless Audio (.wav)</span>
+                </div>
+                <span class="udm-format-size">${wavSizeStr || 'Studio Quality'}</span>
+            </div>
+        `;
+
+        // High Quality MP3 (320kbps)
+        html += `
+            <div class="udm-format-item" data-type="audio" data-url="${defaultAudioUrl}" data-size="${mp3Bytes}" data-quality="320k" data-ext="mp3">
+                <div class="udm-format-left">
+                    <span class="udm-format-badge audio">MP3</span>
+                    <span class="udm-format-name">High Quality MP3 (320 kbps)</span>
+                </div>
+                <span class="udm-format-size">${mp3SizeStr || 'High Bitrate'}</span>
+            </div>
+        `;
+
+        // Original Audio Track (.m4a / .webm)
+        html += `
+            <div class="udm-format-item" data-type="audio" data-url="${defaultAudioUrl}" data-size="${m4aBytes}" data-quality="Original" data-ext="m4a">
+                <div class="udm-format-left">
+                    <span class="udm-format-badge audio">M4A</span>
+                    <span class="udm-format-name">Original Audio Track (.m4a)</span>
+                </div>
+                <span class="udm-format-size">${m4aSizeStr || 'Source Stream'}</span>
+            </div>
+        `;
+
+        listContainer.innerHTML = html;
+
+        // Wire item clicks
+        listContainer.querySelectorAll('.udm-format-item').forEach((item) => {
+            item.addEventListener('click', (e) => {
+                e.stopPropagation();
+                let url = item.getAttribute('data-url') || '';
+                const itemType = item.getAttribute('data-type') || 'video';
+                const quality = item.getAttribute('data-quality') || '';
+                const ext = (item.getAttribute('data-ext') || 'mp4').toLowerCase();
+                let sizeBytes = parseInt(item.getAttribute('data-size') || '0', 10);
+
+                if (!url || url.startsWith('blob:') || url.startsWith('data:')) {
+                    if (itemType === 'audio') {
+                        if (activeAudioStream && activeAudioStream.url) {
+                            url = activeAudioStream.url;
+                            if (!sizeBytes) sizeBytes = activeAudioStream.sizeBytes || 0;
+                        } else if (activeVideoStream && activeVideoStream.url) {
+                            url = activeVideoStream.url;
+                            if (!sizeBytes) sizeBytes = activeVideoStream.sizeBytes || 0;
+                        }
+                    } else {
+                        const qStream = streamByQuality.get(quality);
+                        if (qStream && qStream.url) {
+                            url = qStream.url;
+                            if (!sizeBytes) sizeBytes = qStream.sizeBytes || 0;
+                        } else if (activeVideoStream && activeVideoStream.url) {
+                            url = activeVideoStream.url;
+                            if (!sizeBytes) sizeBytes = activeVideoStream.sizeBytes || 0;
+                        }
+                    }
+                }
+
+                const isYouTubePage = window.location.hostname.includes('youtube.com') || window.location.hostname.includes('youtu.be');
+                if (isYouTubePage) {
+                    try {
+                        const u = new URL(window.location.href);
+                        const v = u.searchParams.get('v');
+                        if (v) {
+                            url = `https://www.youtube.com/watch?v=${v}`;
+                        } else {
+                            url = window.location.href.split('&')[0];
+                        }
+                    } catch (_) {
+                        url = window.location.href;
+                    }
+                } else if (!url || url.startsWith('blob:') || url.startsWith('data:')) {
+                    showNotificationToast('⚠️ Please play the video for 1 second to detect stream.');
+                    return;
+                }
+
+                let formattedFilename;
+                if (ext === 'wav') {
+                    formattedFilename = `${title} [Lossless].wav`;
+                } else if (quality) {
+                    formattedFilename = `${title} [${quality}].${ext}`;
+                } else {
+                    formattedFilename = `${title}.${ext}`;
+                }
+
+                bar.classList.remove('dropdown-open');
+
+                chrome.runtime.sendMessage({
+                    action: 'sendDownload',
+                    url: url,
+                    filename: formattedFilename,
+                    sizeBytes: sizeBytes
+                }, (res) => {
+                    if (res && res.success) {
+                        showNotificationToast(`⬇️ UDM: Downloading "${formattedFilename}"`);
+                    } else {
+                        showNotificationToast('⚠️ UDM is offline. Please launch Universal Downloader Manager.');
+                    }
+                });
+            });
+        });
+    }
+
+    function getGenericVideoFormatsHtml(defaultUrl) {
+        const presets = [
+            { q: '1080p', desc: 'Full HD', ext: 'mp4' },
+            { q: '720p',  desc: 'HD',      ext: 'mp4' },
+            { q: '480p',  desc: 'SD',      ext: 'mp4' },
+            { q: '360p',  desc: 'Mobile',  ext: 'mp4' }
+        ];
+        const defaultSize = activeVideoStream ? (activeVideoStream.sizeBytes || 0) : 0;
+        return presets.map(p => `
+            <div class="udm-format-item" data-type="video" data-url="${defaultUrl}" data-size="${defaultSize}" data-quality="${p.q}" data-ext="${p.ext}">
+                <div class="udm-format-left">
+                    <span class="udm-format-badge">${p.q}</span>
+                    <span class="udm-format-name">${p.q} ${p.desc} (${p.ext.toUpperCase()})</span>
+                </div>
+                <span class="udm-format-size">${formatBytes(defaultSize) || 'Auto'}</span>
+            </div>
+        `).join('');
+    }
+
+    // 3. Listen to network-sniffed media from background.js
+    chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
+        if (req.action === 'mediaDetected' && req.media) {
+            recordStream(req.media);
+            const player = document.querySelector('video') || document.querySelector('audio');
+            if (player) {
+                showFloatingDownloadBar(player, req.media, req.media.type === 'audio');
+            }
+            sendResponse({ received: true });
+        }
+    });
+
+    // 4. Magnet & File Extension Link Click Interceptor
+    document.addEventListener('click', (e) => {
+        const link = e.target.closest('a');
+        if (!link || !link.href) return;
+
+        const href = link.href;
+
+        // Magnet Link click capture
+        if (href.startsWith('magnet:?xt=')) {
+            e.preventDefault();
+            e.stopPropagation();
+            chrome.runtime.sendMessage({ action: 'sendTorrent', magnet: href });
+            showNotificationToast('🧲 Sent Magnet to UDM!');
+            return;
+        }
+
+        // Direct .torrent file click capture
+        if (href.endsWith('.torrent') || href.includes('.torrent?')) {
+            e.preventDefault();
+            e.stopPropagation();
+            chrome.runtime.sendMessage({ action: 'sendTorrent', magnet: href });
+            showNotificationToast('⚡ Sent Torrent file to UDM!');
+            return;
+        }
+
+        // Intercept user-specified file extensions from preferences (e.g. .exe, .zip, .dmg, etc.)
+        if (href.startsWith('http://') || href.startsWith('https://')) {
+            const cleanUrl = href.split('?')[0].split('#')[0].toLowerCase();
+            chrome.storage.local.get({
+                capture_file_types: 'EXE ZIP RAR 7Z DMG ISO TAR GZ PKG BIN APK MSI PDF DOC DOCX XLS XLSX PPT PPTX TORRENT'
+            }, (res) => {
+                const types = (res.capture_file_types || '').toLowerCase().split(/\s+/).filter(Boolean);
+                const isMatch = types.some(ext => cleanUrl.endsWith('.' + ext));
+                if (isMatch) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    let fn = cleanUrl.split('/').pop() || 'download';
+                    chrome.runtime.sendMessage({
+                        action: 'sendDownload',
+                        url: href,
+                        filename: fn
+                    }, () => {
+                        showNotificationToast(`⚡ Intercepted & sent to UDM: ${fn}`);
+                    });
+                }
+            });
+        }
+    }, true);
+
+    function showNotificationToast(text) {
+        let toast = document.getElementById('udm-floating-toast');
+        if (!toast) {
+            toast = document.createElement('div');
+            toast.id = 'udm-floating-toast';
+            toast.style.cssText = `
+                position: fixed;
+                bottom: 24px;
+                right: 24px;
+                z-index: 2147483647;
+                background: rgba(15, 23, 42, 0.95);
+                -webkit-backdrop-filter: blur(16px);
+                backdrop-filter: blur(16px);
+                color: #fff;
+                padding: 12px 18px;
+                border-radius: 10px;
+                border: 1px solid #38bdf8;
+                box-shadow: 0 10px 25px rgba(0,0,0,0.5), 0 0 15px rgba(2,132,199,0.3);
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                font-size: 13px;
+                font-weight: 600;
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+                transform: translateY(20px);
+                opacity: 0;
+                pointer-events: none;
+            `;
+            document.body.appendChild(toast);
+        }
+
+        toast.innerText = text;
+        toast.style.transform = 'translateY(0)';
+        toast.style.opacity = '1';
+
+        setTimeout(() => {
+            toast.style.transform = 'translateY(20px)';
+            toast.style.opacity = '0';
+        }, 2800);
+    }
+
+    // Run DOM scanner on page load
+    scanAndHookMediaElements();
+
+    // Observe dynamically created media players (YouTube SPA navigation, modal players)
+    const observer = new MutationObserver(() => {
+        scanAndHookMediaElements();
+    });
+    observer.observe(document.documentElement, {
+        childList: true,
+        subtree: true
+    });
+})();
