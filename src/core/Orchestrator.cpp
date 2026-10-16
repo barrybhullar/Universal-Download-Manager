@@ -27,6 +27,13 @@ static std::string generate_id() {
 
 Orchestrator::Orchestrator(const std::string& db_path) {
     db_ = std::make_shared<Database>(db_path);
+    std::string home = "/tmp";
+    struct passwd* pw = getpwuid(getuid());
+    if (pw && pw->pw_dir) {
+        home = pw->pw_dir;
+    }
+    std::string resume_dir = home + "/Library/Application Support/UDM/torrents";
+    torrent_engine_ = std::make_shared<TorrentEngine>(db_, resume_dir);
 }
 
 Orchestrator::~Orchestrator() {
@@ -43,6 +50,14 @@ bool Orchestrator::init() {
     for (const auto& a : adapters_) {
         std::cout << "  - " << a.name << " (" << a.type << ") IP: " << a.ip << std::endl;
     }
+
+    torrent_engine_->init();
+    torrent_engine_->apply_network_interfaces(adapters_);
+    torrent_engine_->register_callback([this](const DownloadRecord& rec, const std::vector<StreamSegment>& segs) {
+        if (global_callback_) {
+            global_callback_(rec, segs);
+        }
+    });
 
     // Recover incomplete downloads from database
     auto saved = db_->get_all_downloads();
@@ -67,6 +82,7 @@ void Orchestrator::ensure_category_folders(const std::string& base_dir) {
         "Compressed",
         "Documents",
         "Programs",
+        "Torrents",
         "General"
     };
     for (const auto& sub : subfolders) {
@@ -78,6 +94,10 @@ void Orchestrator::ensure_category_folders(const std::string& base_dir) {
 Category Orchestrator::get_category(const std::string& filename) {
     std::string lower = filename;
     for (auto& c : lower) c = std::tolower(c);
+
+    if (lower.starts_with("magnet:?") || lower.ends_with(".torrent") || lower.find("torrent") != std::string::npos) {
+        return Category::Torrents;
+    }
 
     // Video extension or title keywords
     if (lower.ends_with(".mp4") || lower.ends_with(".mkv") || lower.ends_with(".mov") ||
@@ -136,6 +156,7 @@ std::string Orchestrator::category_to_string(Category cat) {
         case Category::Music: return "Audio";
         case Category::Programs: return "Programs";
         case Category::Video: return "Video";
+        case Category::Torrents: return "Torrents";
         default: return "General";
     }
 }
@@ -230,7 +251,33 @@ std::string Orchestrator::clean_filename_from_url(const std::string& url) {
 }
 
 std::string Orchestrator::add_download(const std::string& url, const std::string& filename, const std::string& dest_dir, int64_t total_size) {
+    if (url.starts_with("magnet:?")) {
+        return add_magnet(url, dest_dir);
+    }
+    if ((url.ends_with(".torrent") || filename.ends_with(".torrent")) && std::filesystem::exists(url)) {
+        return add_torrent_file(url, dest_dir);
+    }
     return prebuffer_download(url, filename, dest_dir, total_size);
+}
+
+std::string Orchestrator::add_torrent_file(const std::string& path, const std::string& dest_dir) {
+    AppSettings settings = db_->get_settings();
+    std::string base_dir = dest_dir.empty() ? (settings.default_download_dir + "/Torrents") : dest_dir;
+    std::error_code ec;
+    std::filesystem::create_directories(base_dir, ec);
+    return torrent_engine_->add_torrent_file(path, base_dir);
+}
+
+std::string Orchestrator::add_magnet(const std::string& magnet_uri, const std::string& dest_dir) {
+    AppSettings settings = db_->get_settings();
+    std::string base_dir = dest_dir.empty() ? (settings.default_download_dir + "/Torrents") : dest_dir;
+    std::error_code ec;
+    std::filesystem::create_directories(base_dir, ec);
+    return torrent_engine_->add_magnet(magnet_uri, base_dir);
+}
+
+bool Orchestrator::is_torrent(const std::string& id) const {
+    return torrent_engine_ && torrent_engine_->has_torrent(id);
 }
 
 std::string Orchestrator::prebuffer_download(const std::string& url, const std::string& filename, const std::string& dest_dir, int64_t total_size) {
@@ -364,6 +411,10 @@ std::shared_ptr<DownloadTask> Orchestrator::get_task(const std::string& id) {
 
 void Orchestrator::pause_download(const std::string& id) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (torrent_engine_ && torrent_engine_->has_torrent(id)) {
+        torrent_engine_->pause(id);
+        return;
+    }
     auto it = tasks_.find(id);
     if (it != tasks_.end()) {
         it->second->pause();
@@ -380,6 +431,10 @@ void Orchestrator::pause_download(const std::string& id) {
 
 void Orchestrator::resume_download(const std::string& id) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (torrent_engine_ && torrent_engine_->has_torrent(id)) {
+        torrent_engine_->resume(id);
+        return;
+    }
     auto it = tasks_.find(id);
     if (it == tasks_.end()) {
         auto dls = db_->get_all_downloads();
@@ -403,6 +458,9 @@ void Orchestrator::resume_download(const std::string& id) {
 
 void Orchestrator::pause_all() {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (torrent_engine_) {
+        torrent_engine_->pause_all();
+    }
     for (auto& [id, task] : tasks_) {
         task->pause();
     }
@@ -416,6 +474,9 @@ void Orchestrator::pause_all() {
 
 void Orchestrator::resume_all() {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (torrent_engine_) {
+        torrent_engine_->resume_all();
+    }
     auto dls = db_->get_all_downloads();
     for (const auto& d : dls) {
         if (d.status != "completed") {
@@ -438,6 +499,10 @@ void Orchestrator::resume_all() {
 
 bool Orchestrator::delete_download(const std::string& id, bool delete_file) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (torrent_engine_ && torrent_engine_->has_torrent(id)) {
+        torrent_engine_->remove(id, delete_file);
+        return db_->delete_download(id, delete_file);
+    }
     auto it = tasks_.find(id);
     if (it != tasks_.end()) {
         it->second->cancel();
@@ -485,6 +550,9 @@ std::vector<DownloadRecord> Orchestrator::get_all_downloads() {
 
 std::vector<StreamSegment> Orchestrator::get_task_segments(const std::string& id) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (torrent_engine_ && torrent_engine_->has_torrent(id)) {
+        return torrent_engine_->get_segments(id);
+    }
     auto it = tasks_.find(id);
     if (it != tasks_.end()) {
         return it->second->get_segments();

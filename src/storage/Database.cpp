@@ -138,6 +138,24 @@ bool Database::update_progress(const std::string& id, int64_t downloaded, int64_
     return ok;
 }
 
+bool Database::update_status(const std::string& id, const std::string& status) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_) return false;
+
+    const char* sql = "UPDATE downloads SET status = ? WHERE id = ?;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        return false;
+    }
+
+    sqlite3_bind_text(stmt, 1, status.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, id.c_str(), -1, SQLITE_TRANSIENT);
+
+    bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
 std::vector<DownloadRecord> Database::get_all_downloads() {
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<DownloadRecord> list;

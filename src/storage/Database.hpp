@@ -48,6 +48,7 @@ public:
     bool init();
     bool save_download(const DownloadRecord& dl);
     bool update_progress(const std::string& id, int64_t downloaded, int64_t total, double progress, int64_t speed, const std::string& status);
+    bool update_status(const std::string& id, const std::string& status);
     std::vector<DownloadRecord> get_all_downloads();
     bool delete_download(const std::string& id, bool delete_file = false);
     bool update_destination(const std::string& id, const std::string& new_dir);

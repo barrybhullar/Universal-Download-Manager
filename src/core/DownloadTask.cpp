@@ -980,16 +980,29 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
 
+    bool is_local = (record_.source_url.find("127.0.0.1") != std::string::npos || record_.source_url.find("localhost") != std::string::npos);
     // Bind to specific interface (en7 or en0) for true network bonding!
-    if (!iface_name.empty()) {
+    if (!iface_name.empty() && !is_local) {
         curl_easy_setopt(curl, CURLOPT_INTERFACE, iface_name.c_str());
     }
 
     CURLcode res = curl_easy_perform(curl);
-    if (res != CURLE_OK && !iface_name.empty() && !is_paused_ && is_running_) {
+    if (res != CURLE_OK && res != CURLE_WRITE_ERROR && !iface_name.empty() && !is_paused_ && is_running_) {
         // Fallback to default route if interface binding rejected
-        curl_easy_setopt(curl, CURLOPT_INTERFACE, nullptr);
-        res = curl_easy_perform(curl);
+        int64_t already = 0;
+        {
+            std::lock_guard<std::mutex> lock(segments_mutex_);
+            if (segment_idx < static_cast<int>(segments_.size())) {
+                already = segments_[segment_idx].downloaded_bytes;
+            }
+        }
+        int64_t new_start = start + already;
+        if (new_start <= end) {
+            std::string range_str = std::to_string(new_start) + "-" + std::to_string(end);
+            curl_easy_setopt(curl, CURLOPT_RANGE, range_str.c_str());
+            curl_easy_setopt(curl, CURLOPT_INTERFACE, nullptr);
+            res = curl_easy_perform(curl);
+        }
     }
 
     if (http_headers) {

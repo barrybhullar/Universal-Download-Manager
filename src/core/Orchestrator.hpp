@@ -8,6 +8,7 @@
 #include <chrono>
 #include "DownloadTask.hpp"
 #include "NetworkInterface.hpp"
+#include "TorrentEngine.hpp"
 #include "../storage/Database.hpp"
 
 namespace turbobond {
@@ -19,6 +20,7 @@ enum class Category {
     Music,
     Programs,
     Video,
+    Torrents,
     Other
 };
 
@@ -29,6 +31,10 @@ public:
 
     bool init();
     std::string add_download(const std::string& url, const std::string& filename = "", const std::string& dest_dir = "", int64_t total_size = 0);
+    std::string add_torrent_file(const std::string& path, const std::string& dest_dir = "");
+    std::string add_magnet(const std::string& magnet_uri, const std::string& dest_dir = "");
+    bool is_torrent(const std::string& id) const;
+    std::shared_ptr<TorrentEngine> get_torrent_engine() { return torrent_engine_; }
     std::string prebuffer_download(const std::string& url, const std::string& filename = "", const std::string& dest_dir = "", int64_t total_size = 0);
     void commit_download(const std::string& id, const std::string& filename = "", const std::string& dest_dir = "");
     void download_later(const std::string& id, const std::string& filename = "", const std::string& dest_dir = "");
@@ -66,6 +72,7 @@ private:
     std::string clean_filename_from_url(const std::string& url);
 
     std::shared_ptr<Database> db_;
+    std::shared_ptr<TorrentEngine> torrent_engine_;
     std::vector<NetworkAdapter> adapters_;
     std::unordered_map<std::string, std::shared_ptr<DownloadTask>> tasks_;
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> recent_urls_;

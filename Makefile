@@ -1,17 +1,28 @@
 CXX = clang++
 CXXFLAGS = -std=c++20 -O3 -Wall -Wextra -Wpedantic \
            -I/opt/homebrew/include -I./src \
-           -D_DARWIN_C_SOURCE
+           -D_DARWIN_C_SOURCE \
+           -DTORRENT_LINKING_SHARED \
+           -DBOOST_ASIO_NO_DEPRECATED \
+           -DBOOST_SYSTEM_USE_UTF8 \
+           -DTORRENT_ABI_VERSION=2 \
+           -DTORRENT_USE_OPENSSL \
+           -DTORRENT_USE_LIBCRYPTO \
+           -DTORRENT_SSL_PEERS
 
 LDFLAGS = -L/opt/homebrew/lib \
           -framework Cocoa \
           -framework AppKit \
           -framework Network \
           -lcurl \
-          -lsqlite3
+          -lsqlite3 \
+          -ltorrent-rasterbar \
+          -lssl \
+          -lcrypto
 
 SRCS = src/core/NetworkInterface.cpp \
        src/core/DownloadTask.cpp \
+       src/core/TorrentEngine.cpp \
        src/core/Orchestrator.cpp \
        src/storage/Database.cpp \
        src/net/ExtensionBridge.cpp \
@@ -26,7 +37,7 @@ OBJS := $(OBJS:.mm=.o)
 
 TARGET = build/UDM
 
-APP_BUNDLE = /Applications/Universal Downloader Manager.app
+APP_BUNDLE ?= build/Universal Downloader Manager.app
 APP_CONTENTS = $(APP_BUNDLE)/Contents
 APP_MACOS = $(APP_CONTENTS)/MacOS
 APP_RESOURCES = $(APP_CONTENTS)/Resources
@@ -69,6 +80,21 @@ bundle: $(TARGET)
 	@echo '</dict></plist>' >> "$(APP_CONTENTS)/Info.plist"
 	@codesign --force --deep --sign - "$(APP_BUNDLE)"
 	@echo "Packaged and codesigned: $(APP_BUNDLE)"
+
+dmg: bundle
+	@mkdir -p build/dmg_root
+	@rm -rf build/dmg_root/*
+	@cp -R "$(APP_BUNDLE)" "build/dmg_root/"
+	@ln -sf /Applications "build/dmg_root/Applications"
+	@hdiutil create -volname "Universal Downloader Manager" -srcfolder "build/dmg_root" -ov -format UDZO "build/UniversalDownloaderManager.dmg"
+	@rm -rf "build/dmg_root"
+	@echo "Created DMG: build/UniversalDownloaderManager.dmg"
+
+install: bundle
+	@mkdir -p "/Applications"
+	@rm -rf "/Applications/Universal Downloader Manager.app"
+	@cp -R "$(APP_BUNDLE)" "/Applications/"
+	@echo "Installed to /Applications/Universal Downloader Manager.app"
 
 clean:
 	rm -f $(OBJS) $(TARGET)

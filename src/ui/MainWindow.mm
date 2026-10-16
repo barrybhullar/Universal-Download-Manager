@@ -272,6 +272,7 @@
     [allDl.children addObject:makeChild(@"Audio", 3)];
     [allDl.children addObject:makeChild(@"Programs", 4)];
     [allDl.children addObject:makeChild(@"Video", 5)];
+    [allDl.children addObject:makeChild(@"Torrents", 6)];
     [_rootItems addObject:allDl];
 
     // Node 2: Unfinished
@@ -1295,6 +1296,9 @@
         } else if (item.filterId == 5) { // Video
             sym = @"film.fill";
             iconColor = [NSColor colorWithRed:0.90 green:0.25 blue:0.25 alpha:1.0];
+        } else if (item.filterId == 6) { // Torrents
+            sym = @"arrow.triangle.2.circlepath";
+            iconColor = [NSColor colorWithRed:0.20 green:0.80 blue:0.40 alpha:1.0];
         } else if (item.filterId == 100) { // Unfinished
             sym = @"hourglass";
             iconColor = [NSColor colorWithRed:0.95 green:0.55 blue:0.15 alpha:1.0];
