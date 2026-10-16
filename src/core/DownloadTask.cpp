@@ -1,0 +1,1025 @@
+#include "DownloadTask.hpp"
+#include <curl/curl.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <signal.h>
+#include <iostream>
+#include <chrono>
+#include <filesystem>
+
+namespace turbobond {
+
+static const char* BROWSER_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+
+struct WriteContext {
+    int fd{-1};
+    int64_t current_offset{0};
+    std::atomic<int64_t>* total_downloaded{nullptr};
+    StreamSegment* segment{nullptr};
+    std::mutex* segment_mutex{nullptr};
+    std::atomic<bool>* is_paused{nullptr};
+    std::atomic<bool>* is_running{nullptr};
+    CURL* curl{nullptr};
+};
+
+static int curl_xferinfo_callback(void* clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow) {
+    (void)dltotal; (void)dlnow; (void)ultotal; (void)ulnow;
+    auto* ctx = reinterpret_cast<WriteContext*>(clientp);
+    if (!ctx) return 1;
+    if ((ctx->is_paused && ctx->is_paused->load()) || (ctx->is_running && !ctx->is_running->load())) {
+        return 1; // Immediately abort curl transfer
+    }
+    return 0;
+}
+
+static size_t curl_write_callback(void* contents, size_t size, size_t nmemb, void* userp) {
+    auto* ctx = reinterpret_cast<WriteContext*>(userp);
+    if (!ctx || ctx->fd < 0 || (ctx->is_paused && ctx->is_paused->load()) || (ctx->is_running && !ctx->is_running->load())) {
+        return 0; // stop transfer
+    }
+
+    if (ctx->curl) {
+        long http_code = 0;
+        curl_easy_getinfo(ctx->curl, CURLINFO_RESPONSE_CODE, &http_code);
+        if (http_code >= 400) {
+            return 0; // abort write on HTTP error
+        }
+    }
+
+    size_t total_bytes = size * nmemb;
+
+    // Strict boundary protection: Never allow segment to write past its chunk boundary
+    if (ctx->segment && ctx->segment->end_byte > 0 && ctx->segment->end_byte >= ctx->segment->start_byte) {
+        int64_t seg_capacity = ctx->segment->end_byte - ctx->segment->start_byte + 1;
+        int64_t already = 0;
+        if (ctx->segment_mutex) {
+            std::lock_guard<std::mutex> lock(*ctx->segment_mutex);
+            already = ctx->segment->downloaded_bytes;
+        }
+        if (already >= seg_capacity) {
+            return 0; // chunk completed
+        }
+        if (already + static_cast<int64_t>(total_bytes) > seg_capacity) {
+            total_bytes = static_cast<size_t>(seg_capacity - already);
+        }
+    }
+
+    ssize_t written = pwrite(ctx->fd, contents, total_bytes, ctx->current_offset);
+    if (written > 0) {
+        ctx->current_offset += written;
+        if (ctx->total_downloaded) {
+            ctx->total_downloaded->fetch_add(written);
+        }
+        if (ctx->segment && ctx->segment_mutex) {
+            std::lock_guard<std::mutex> lock(*ctx->segment_mutex);
+            ctx->segment->downloaded_bytes += written;
+            if (ctx->segment->end_byte > 0 && ctx->segment->downloaded_bytes >= (ctx->segment->end_byte - ctx->segment->start_byte + 1)) {
+                ctx->segment->status = "done";
+            }
+        }
+        return written;
+    }
+    return 0;
+}
+
+DownloadTask::DownloadTask(DownloadRecord record, std::shared_ptr<Database> db, std::vector<NetworkAdapter> adapters)
+    : record_(std::move(record)), db_(std::move(db)), adapters_(std::move(adapters)) {
+    total_downloaded_ = record_.downloaded_size;
+}
+
+DownloadTask::~DownloadTask() {
+    cancel();
+}
+
+std::vector<StreamSegment> DownloadTask::get_segments() const {
+    std::lock_guard<std::mutex> lock(segments_mutex_);
+    return segments_;
+}
+
+void DownloadTask::start(ProgressCallback callback) {
+    if (is_running_) return;
+
+    // Join lingering monitor thread if any
+    is_paused_ = true;
+    if (monitor_thread_.joinable()) {
+        if (std::this_thread::get_id() != monitor_thread_.get_id()) {
+            monitor_thread_.join();
+        }
+    }
+
+    is_running_ = true;
+    is_paused_ = false;
+    progress_callback_ = callback;
+
+    monitor_thread_ = std::thread([this]() {
+        run();
+    });
+}
+
+void DownloadTask::pause() {
+    is_paused_ = true;
+    is_running_ = false;
+    pid_t p = ytdlp_pid_.load();
+    if (p > 0) {
+        kill(p, SIGTERM);
+    }
+    record_.status = "paused";
+    record_.speed_bps = 0;
+    if (db_) {
+        db_->update_progress(record_.id, total_downloaded_.load(), record_.total_size, record_.progress, 0, "paused");
+        db_->save_segments(record_.id, get_segments());
+    }
+}
+
+void DownloadTask::cancel() {
+    is_paused_ = true;
+    is_running_ = false;
+    pid_t p = ytdlp_pid_.load();
+    if (p > 0) {
+        kill(p, SIGTERM);
+        kill(p, SIGKILL);
+    }
+    if (monitor_thread_.joinable()) {
+        if (std::this_thread::get_id() != monitor_thread_.get_id()) {
+            monitor_thread_.join();
+        }
+    }
+}
+
+void DownloadTask::update_destination(const std::string& filename, const std::string& dir) {
+    std::string old_path = record_.destination_dir + "/" + record_.filename;
+    std::string new_path = dir + "/" + filename;
+    record_.filename = filename;
+    record_.destination_dir = dir;
+
+    if (old_path != new_path && std::filesystem::exists(old_path)) {
+        try {
+            std::filesystem::create_directories(dir);
+            std::filesystem::rename(old_path, new_path);
+        } catch (...) {}
+    }
+}
+
+struct ProbeHeaderData {
+    int64_t total_size{0};
+    bool supports_ranges{false};
+    int http_code{200};
+};
+
+static size_t probe_header_cb(char* buffer, size_t size, size_t nitems, void* userdata) {
+    size_t total = size * nitems;
+    std::string header(buffer, total);
+    auto* data = reinterpret_cast<ProbeHeaderData*>(userdata);
+    if (!data) return total;
+
+    std::string lower = header;
+    for (auto& c : lower) c = std::tolower(c);
+
+    if (lower.find("http/") == 0) {
+        size_t sp = lower.find(' ');
+        if (sp != std::string::npos) {
+            try {
+                data->http_code = std::stoi(lower.substr(sp + 1, 3));
+            } catch (...) {}
+        }
+    }
+
+    // Ignore headers from HTTP error responses (e.g. 403 Forbidden 31 bytes error body)
+    if (data->http_code >= 400) {
+        return total;
+    }
+
+    if (lower.find("accept-ranges: bytes") != std::string::npos) {
+        data->supports_ranges = true;
+    }
+    if (lower.find("content-range:") != std::string::npos) {
+        data->supports_ranges = true;
+        size_t slash = lower.find('/');
+        if (slash != std::string::npos) {
+            try {
+                std::string num_str = lower.substr(slash + 1);
+                while (!num_str.empty() && (num_str.back() == '\r' || num_str.back() == '\n' || num_str.back() == ' ')) {
+                    num_str.pop_back();
+                }
+                int64_t parsed = std::stoll(num_str);
+                if (parsed > 0) data->total_size = parsed;
+            } catch (...) {}
+        }
+    }
+    if (lower.find("content-length:") != std::string::npos) {
+        size_t colon = lower.find(':');
+        if (colon != std::string::npos) {
+            try {
+                std::string num_str = lower.substr(colon + 1);
+                while (!num_str.empty() && (num_str.back() == '\r' || num_str.back() == '\n' || num_str.back() == ' ')) {
+                    num_str.pop_back();
+                }
+                while (!num_str.empty() && num_str.front() == ' ') {
+                    num_str.erase(num_str.begin());
+                }
+                int64_t parsed = std::stoll(num_str);
+                if (parsed > 0 && data->total_size <= 0) data->total_size = parsed;
+            } catch (...) {}
+        }
+    }
+    return total;
+}
+
+bool DownloadTask::probe_remote_file() {
+    // If total_size was already provided (e.g. from browser extension or clen param), trust it!
+    if (record_.total_size > 0) {
+        supports_ranges_ = true;
+        return true;
+    }
+
+    // 1. Instant check for clen= in URL (YouTube / GoogleVideo streams specify content length in URL!)
+    size_t clen_pos = record_.source_url.find("clen=");
+    if (clen_pos != std::string::npos) {
+        size_t end_pos = record_.source_url.find('&', clen_pos);
+        std::string clen_str = record_.source_url.substr(clen_pos + 5, (end_pos == std::string::npos) ? std::string::npos : (end_pos - clen_pos - 5));
+        try {
+            int64_t clen_val = std::stoll(clen_str);
+            if (clen_val > 0) {
+                record_.total_size = clen_val;
+                supports_ranges_ = true;
+                return true;
+            }
+        } catch (...) {}
+    }
+
+    if (record_.source_url.find("youtube.com") != std::string::npos || 
+        record_.source_url.find("youtu.be") != std::string::npos) {
+        return (record_.total_size > 0);
+    }
+
+    CURL* curl = curl_easy_init();
+    if (!curl) return false;
+
+    ProbeHeaderData probe;
+    curl_easy_setopt(curl, CURLOPT_URL, record_.source_url.c_str());
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, BROWSER_USER_AGENT);
+
+    struct curl_slist* headers = nullptr;
+    if (record_.source_url.find("googlevideo") != std::string::npos || record_.source_url.find("youtube") != std::string::npos || record_.source_url.find("videoplayback") != std::string::npos) {
+        curl_easy_setopt(curl, CURLOPT_REFERER, "https://www.youtube.com/");
+        headers = curl_slist_append(headers, "Origin: https://www.youtube.com");
+        headers = curl_slist_append(headers, "Referer: https://www.youtube.com/");
+        headers = curl_slist_append(headers, "Sec-Fetch-Mode: cors");
+        headers = curl_slist_append(headers, "Sec-Fetch-Site: cross-site");
+        headers = curl_slist_append(headers, "Sec-Fetch-Dest: empty");
+        headers = curl_slist_append(headers, "Accept: */*");
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    }
+
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 4L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 6L);
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, probe_header_cb);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &probe);
+
+    bool is_streaming_server = (record_.source_url.find("googlevideo") != std::string::npos || 
+                                record_.source_url.find("videoplayback") != std::string::npos);
+
+    if (is_streaming_server) {
+        // CDNs reject HEAD requests; perform Range: bytes=0-0 GET instead
+        curl_easy_setopt(curl, CURLOPT_NOBODY, 0L);
+        curl_easy_setopt(curl, CURLOPT_RANGE, "0-0");
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, +[](void*, size_t s, size_t n, void*) -> size_t { return s * n; });
+    } else {
+        curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
+    }
+
+    CURLcode res = curl_easy_perform(curl);
+    long response_code = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
+
+    if (headers) {
+        curl_slist_free_all(headers);
+    }
+
+    if (response_code >= 400 || res != CURLE_OK) {
+        probe.total_size = 0;
+        record_.total_size = 0;
+        supports_ranges_ = false;
+    } else if (response_code == 200 || response_code == 206) {
+        if (probe.total_size > 0) {
+            record_.total_size = probe.total_size;
+        } else {
+            curl_off_t cl = 0;
+            curl_easy_getinfo(curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &cl);
+            if (cl > 0) {
+                record_.total_size = cl;
+            }
+        }
+        supports_ranges_ = (response_code == 206) || probe.supports_ranges;
+    } else if (!is_streaming_server) {
+        // Fallback: test with Range: bytes=0-0 GET request if HEAD failed or 405
+        curl_easy_setopt(curl, CURLOPT_NOBODY, 0L);
+        curl_easy_setopt(curl, CURLOPT_RANGE, "0-0");
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, +[](void*, size_t s, size_t n, void*) -> size_t { return s * n; });
+        res = curl_easy_perform(curl);
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
+        if (res == CURLE_OK && (response_code == 206 || response_code == 200)) {
+            supports_ranges_ = (response_code == 206);
+            if (probe.total_size > 0) {
+                record_.total_size = probe.total_size;
+            } else if (response_code == 200) {
+                curl_off_t cl = 0;
+                curl_easy_getinfo(curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &cl);
+                if (cl > 0) record_.total_size = cl;
+            }
+        }
+    }
+
+    curl_easy_cleanup(curl);
+    return (record_.total_size > 0);
+}
+
+void DownloadTask::run() {
+    try {
+        record_.status = "downloading";
+        bool is_youtube = (record_.source_url.find("youtube.com") != std::string::npos ||
+                           record_.source_url.find("youtu.be") != std::string::npos ||
+                           record_.source_url.find("googlevideo.com") != std::string::npos);
+        if (is_youtube) {
+            run_ytdlp();
+            return;
+        }
+
+        if (record_.total_size <= 0) {
+            probe_remote_file();
+            // Persist the discovered total_size to DB so UI shows correct size
+            if (db_ && record_.total_size > 0) {
+                db_->update_progress(record_.id, record_.downloaded_size, record_.total_size, 0.0, 0, "downloading");
+            }
+        }
+
+        // Check for existing saved segments in database (for RESUME!)
+        bool has_saved_segments = false;
+        if (db_) {
+            auto saved_segs = db_->get_segments(record_.id);
+            if (!saved_segs.empty()) {
+                std::lock_guard<std::mutex> lock(segments_mutex_);
+                segments_ = saved_segs;
+                has_saved_segments = true;
+            }
+        }
+
+        if (!has_saved_segments) {
+            // Determine stream count: 1 stream if range requests unsupported, 4 streams for GoogleVideo, 8 streams for general files
+            int stream_count = 8;
+            if (record_.source_url.find("googlevideo") != std::string::npos || record_.source_url.find("videoplayback") != std::string::npos) {
+                stream_count = 4;
+            }
+            if (!supports_ranges_ || record_.total_size <= 0 || record_.total_size < 5 * 1024 * 1024) {
+                stream_count = 1;
+            }
+
+            std::lock_guard<std::mutex> lock(segments_mutex_);
+            segments_.clear();
+            int64_t chunk_size = (record_.total_size > 0) ? (record_.total_size / stream_count) : 0;
+
+            for (int i = 0; i < stream_count; ++i) {
+                int64_t start = i * chunk_size;
+                int64_t end = (record_.total_size > 0) ? ((i == stream_count - 1) ? record_.total_size - 1 : (start + chunk_size - 1)) : 0;
+                
+                // Alternate between interfaces for bonding
+                std::string iface = "";
+                if (!adapters_.empty()) {
+                    iface = adapters_[i % adapters_.size()].name;
+                }
+
+                segments_.push_back(StreamSegment{
+                    .id = i + 1,
+                    .start_byte = start,
+                    .end_byte = end,
+                    .downloaded_bytes = 0,
+                    .bound_interface = iface,
+                    .status = "downloading"
+                });
+            }
+
+            if (db_) {
+                db_->save_segments(record_.id, segments_);
+            }
+        }
+
+        // Compute total previously downloaded bytes across all segments
+        int64_t initial_bytes = 0;
+        {
+            std::lock_guard<std::mutex> lock(segments_mutex_);
+            for (const auto& s : segments_) {
+                initial_bytes += s.downloaded_bytes;
+            }
+        }
+        total_downloaded_ = initial_bytes;
+
+        // Clear worker threads list
+        worker_threads_.clear();
+
+        // Launch worker threads for unfinished segments
+        size_t seg_count = 0;
+        {
+            std::lock_guard<std::mutex> lock(segments_mutex_);
+            seg_count = segments_.size();
+        }
+
+        for (size_t i = 0; i < seg_count; ++i) {
+            StreamSegment seg;
+            {
+                std::lock_guard<std::mutex> lock(segments_mutex_);
+                seg = segments_[i];
+            }
+
+            // Only skip if we KNOW the end byte AND have already downloaded past it
+            // end_byte == 0 means unknown-length stream — never skip these
+            int64_t seg_start = seg.start_byte + seg.downloaded_bytes;
+            if (seg.end_byte > 0 && seg_start > seg.end_byte) {
+                std::lock_guard<std::mutex> lock(segments_mutex_);
+                segments_[i].status = "done";
+                continue;
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(segments_mutex_);
+                segments_[i].status = "downloading";
+            }
+
+            worker_threads_.emplace_back([this, i, seg, seg_start]() {
+                download_segment(static_cast<int>(i), seg_start, seg.end_byte, seg.bound_interface);
+            });
+        }
+
+        // Monitoring loop (calculates live speed, updates DB, and notifies GUI)
+        int64_t prev_downloaded = total_downloaded_.load();
+        int persist_counter = 0;
+
+        while (is_running_ && !is_paused_) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            if (!is_running_ || is_paused_) {
+                break;
+            }
+
+            int64_t current = total_downloaded_.load();
+            if (record_.total_size > 0 && current > record_.total_size) {
+                current = record_.total_size;
+            }
+            int64_t delta = current - prev_downloaded;
+            prev_downloaded = current;
+
+            record_.downloaded_size = current;
+            record_.speed_bps = (delta > 0) ? (delta * 2) : 0; // sampled every 500ms
+            record_.progress = (record_.total_size > 0) ? (static_cast<double>(current) / record_.total_size * 100.0) : 0.0;
+            if (record_.progress > 100.0) record_.progress = 100.0;
+
+            if (record_.speed_bps > 0 && record_.total_size > current) {
+                int64_t remaining_bytes = record_.total_size - current;
+                int64_t secs = remaining_bytes / record_.speed_bps;
+                int h = static_cast<int>(secs / 3600);
+                int m = static_cast<int>((secs % 3600) / 60);
+                int s = static_cast<int>(secs % 60);
+                char buf[32];
+                snprintf(buf, sizeof(buf), "%02d:%02d:%02d", h, m, s);
+                record_.eta = buf;
+            } else {
+                record_.eta = "--:--:--";
+            }
+
+            // Periodically persist segment progress to DB (every 2 seconds)
+            if (++persist_counter % 4 == 0 && db_) {
+                db_->save_segments(record_.id, get_segments());
+            }
+
+            if (db_) {
+                db_->update_progress(record_.id, current, record_.total_size, record_.progress, record_.speed_bps, record_.status);
+            }
+
+            if (progress_callback_) {
+                progress_callback_(record_, get_segments());
+            }
+
+            // Check if all segments are completed or if worker threads terminated with error
+            bool all_done = true;
+            bool any_error = false;
+            bool any_downloading = false;
+            {
+                std::lock_guard<std::mutex> lock(segments_mutex_);
+                if (segments_.empty()) {
+                    all_done = false;
+                } else {
+                    for (const auto& s : segments_) {
+                        if (s.status == "error") {
+                            any_error = true;
+                        }
+                        if (s.status == "downloading") {
+                            any_downloading = true;
+                        }
+                        if (s.status != "done") {
+                            all_done = false;
+                        }
+                    }
+                }
+            }
+
+            // CRITICAL FIX: If 0 bytes have been downloaded, it CANNOT be completed!
+            if (current == 0) {
+                all_done = false;
+            }
+            // If total_size <= 1024 bytes and it is an audio/video file, it was an error page, NOT a completed download!
+            if (current <= 1024 && (record_.filename.find(".mp4") != std::string::npos || record_.filename.find(".webm") != std::string::npos || record_.filename.find(".wav") != std::string::npos || record_.filename.find(".mp3") != std::string::npos || record_.filename.find(".m4a") != std::string::npos)) {
+                all_done = false;
+            }
+
+            // NEVER mark completed if paused or cancelled or if any segment failed
+            if (!is_paused_ && is_running_ && !any_error && all_done) {
+                if (record_.total_size <= 0 && current > 0) {
+                    record_.total_size = current;
+                }
+                record_.status = "completed";
+                record_.speed_bps = 0;
+                record_.progress = 100.0;
+                record_.downloaded_size = (record_.total_size > 0) ? record_.total_size : current;
+                record_.eta = "00:00:00";
+                if (db_) {
+                    db_->update_progress(record_.id, record_.downloaded_size, record_.total_size, 100.0, 0, "completed");
+                    db_->save_segments(record_.id, get_segments());
+                }
+                if (progress_callback_) {
+                    progress_callback_(record_, get_segments());
+                }
+                break;
+            }
+
+            // Handle failure: if no worker is downloading and there is an error, mark as error
+            if (!is_paused_ && is_running_ && !any_downloading && any_error && !all_done) {
+                record_.status = "error";
+                record_.speed_bps = 0;
+                if (db_) {
+                    db_->update_progress(record_.id, current, record_.total_size, record_.progress, 0, "error");
+                    db_->save_segments(record_.id, get_segments());
+                }
+                if (progress_callback_) {
+                    progress_callback_(record_, get_segments());
+                }
+                break;
+            }
+        }
+
+        // Safely join all worker threads
+        for (auto& th : worker_threads_) {
+            if (th.joinable()) {
+                th.join();
+            }
+        }
+        worker_threads_.clear();
+
+        // If paused, ensure status reflects paused and segments are saved
+        if (is_paused_) {
+            record_.status = "paused";
+            record_.speed_bps = 0;
+            if (db_) {
+                db_->update_progress(record_.id, total_downloaded_.load(), record_.total_size, record_.progress, 0, "paused");
+                db_->save_segments(record_.id, get_segments());
+            }
+            if (progress_callback_) {
+                progress_callback_(record_, get_segments());
+            }
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "[DownloadTask Exception] " << e.what() << std::endl;
+        record_.status = "error";
+    } catch (...) {
+        std::cerr << "[DownloadTask Unknown Exception]" << std::endl;
+        record_.status = "error";
+    }
+    is_running_ = false;
+}
+
+void DownloadTask::run_ytdlp() {
+    try {
+        std::filesystem::create_directories(record_.destination_dir);
+    } catch (...) {}
+
+    std::string ytdlp_path = "";
+    const char* candidates[] = {
+        "/opt/homebrew/bin/yt-dlp",
+        "/usr/local/bin/yt-dlp",
+        "/usr/bin/yt-dlp",
+        "yt-dlp"
+    };
+    for (const char* c : candidates) {
+        if (access(c, X_OK) == 0) {
+            ytdlp_path = c;
+            break;
+        }
+    }
+    if (ytdlp_path.empty()) {
+        ytdlp_path = "/opt/homebrew/bin/yt-dlp";
+    }
+
+    std::string fn_lower = record_.filename;
+    for (auto& c : fn_lower) c = std::tolower(c);
+    std::string ext = "";
+    size_t dot_pos = fn_lower.rfind('.');
+    if (dot_pos != std::string::npos) {
+        ext = fn_lower.substr(dot_pos + 1);
+    }
+
+    bool is_audio_only = (ext == "wav" || ext == "mp3" || ext == "m4a" || ext == "flac" || fn_lower.find("lossless") != std::string::npos);
+
+    std::vector<std::string> args;
+    args.push_back(ytdlp_path);
+    args.push_back("--newline");
+    args.push_back("--progress-template");
+    args.push_back("DOWNLOAD_PROGRESS:%(progress.downloaded_bytes)s:%(progress.total_bytes)s:%(progress.speed)s:%(progress.eta)s:%(progress.filename)s");
+    args.push_back("--no-playlist");
+    args.push_back("--no-cookies");
+    args.push_back("-N");
+    args.push_back("24");
+    args.push_back("--buffer-size");
+    args.push_back("16M");
+
+    if (is_audio_only) {
+        args.push_back("-x");
+        if (ext == "wav" || fn_lower.find("lossless") != std::string::npos) {
+            args.push_back("--audio-format");
+            args.push_back("wav");
+            args.push_back("--audio-quality");
+            args.push_back("0");
+        } else if (ext == "mp3") {
+            args.push_back("--audio-format");
+            args.push_back("mp3");
+            args.push_back("--audio-quality");
+            args.push_back("320k");
+        } else {
+            args.push_back("--audio-format");
+            args.push_back("m4a");
+        }
+    } else {
+        int max_h = 0;
+        if (fn_lower.find("2160p") != std::string::npos || fn_lower.find("4k") != std::string::npos) max_h = 2160;
+        else if (fn_lower.find("1440p") != std::string::npos || fn_lower.find("2k") != std::string::npos) max_h = 1440;
+        else if (fn_lower.find("1080p") != std::string::npos) max_h = 1080;
+        else if (fn_lower.find("720p") != std::string::npos) max_h = 720;
+        else if (fn_lower.find("480p") != std::string::npos) max_h = 480;
+        else if (fn_lower.find("360p") != std::string::npos) max_h = 360;
+
+        args.push_back("-f");
+        if (max_h > 0) {
+            std::string fstr = "bestvideo[height<=" + std::to_string(max_h) + "]+bestaudio/best[height<=" + std::to_string(max_h) + "]/best";
+            args.push_back(fstr);
+        } else {
+            args.push_back("bestvideo+bestaudio/best");
+        }
+
+        if (ext == "mp4" || ext == "webm" || ext == "mkv") {
+            args.push_back("--merge-output-format");
+            args.push_back(ext);
+        }
+    }
+
+    std::string out_path = record_.destination_dir + "/" + record_.filename;
+    args.push_back("-o");
+    args.push_back(out_path);
+
+    args.push_back(record_.source_url);
+
+    // Initialize 4 synthetic segments for UI visualization
+    {
+        std::lock_guard<std::mutex> lock(segments_mutex_);
+        segments_.clear();
+        int64_t chunk = (record_.total_size > 0) ? (record_.total_size / 4) : 0;
+        for (int i = 0; i < 4; ++i) {
+            std::string iface = "";
+            if (!adapters_.empty()) {
+                iface = adapters_[i % adapters_.size()].name;
+            }
+            segments_.push_back(StreamSegment{
+                .id = i + 1,
+                .start_byte = i * chunk,
+                .end_byte = (i == 3 && record_.total_size > 0) ? (record_.total_size - 1) : ((i + 1) * chunk - 1),
+                .downloaded_bytes = 0,
+                .bound_interface = iface,
+                .status = "downloading"
+            });
+        }
+    }
+
+    int pipe_fd[2];
+    if (pipe(pipe_fd) < 0) {
+        record_.status = "error";
+        if (db_) db_->update_progress(record_.id, 0, record_.total_size, 0, 0, "error");
+        is_running_ = false;
+        return;
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipe_fd[0]);
+        close(pipe_fd[1]);
+        record_.status = "error";
+        if (db_) db_->update_progress(record_.id, 0, record_.total_size, 0, 0, "error");
+        is_running_ = false;
+        return;
+    }
+
+    if (pid == 0) {
+        // Child process
+        close(pipe_fd[0]);
+        dup2(pipe_fd[1], STDOUT_FILENO);
+        dup2(pipe_fd[1], STDERR_FILENO);
+        close(pipe_fd[1]);
+
+        std::vector<char*> c_args;
+        for (const auto& a : args) {
+            c_args.push_back(const_cast<char*>(a.c_str()));
+        }
+        c_args.push_back(nullptr);
+
+        execvp(c_args[0], c_args.data());
+        _exit(127);
+    }
+
+    // Parent process
+    close(pipe_fd[1]);
+    ytdlp_pid_ = pid;
+    record_.status = "downloading";
+
+    FILE* stream = fdopen(pipe_fd[0], "r");
+    if (stream) {
+        char line[2048];
+        int persist_counter = 0;
+        std::string current_stream_file = "";
+        int64_t completed_streams_bytes = 0;
+        int64_t last_stream_downloaded = 0;
+
+        while (fgets(line, sizeof(line), stream)) {
+            if (is_paused_ || !is_running_) {
+                kill(pid, SIGTERM);
+                break;
+            }
+            std::string l(line);
+            if (l.rfind("DOWNLOAD_PROGRESS:", 0) == 0) {
+                // Parse: DOWNLOAD_PROGRESS:<downloaded_bytes>:<total_bytes>:<speed_bps>:<eta_secs>:<filename>
+                size_t p1 = l.find(':', 18);
+                size_t p2 = (p1 != std::string::npos) ? l.find(':', p1 + 1) : std::string::npos;
+                size_t p3 = (p2 != std::string::npos) ? l.find(':', p2 + 1) : std::string::npos;
+                size_t p4 = (p3 != std::string::npos) ? l.find(':', p3 + 1) : std::string::npos;
+                if (p1 != std::string::npos && p2 != std::string::npos && p3 != std::string::npos) {
+                    std::string s_dl = l.substr(18, p1 - 18);
+                    std::string s_tot = l.substr(p1 + 1, p2 - p1 - 1);
+                    std::string s_spd = l.substr(p2 + 1, p3 - p2 - 1);
+                    std::string s_eta = (p4 != std::string::npos) ? l.substr(p3 + 1, p4 - p3 - 1) : l.substr(p3 + 1);
+                    std::string s_file = (p4 != std::string::npos) ? l.substr(p4 + 1) : "";
+                    while (!s_eta.empty() && (s_eta.back() == '\r' || s_eta.back() == '\n')) s_eta.pop_back();
+                    while (!s_file.empty() && (s_file.back() == '\r' || s_file.back() == '\n')) s_file.pop_back();
+
+                    if (!s_file.empty() && s_file != current_stream_file) {
+                        if (!current_stream_file.empty()) {
+                            completed_streams_bytes += last_stream_downloaded;
+                            last_stream_downloaded = 0;
+                        }
+                        current_stream_file = s_file;
+                    }
+
+                    try {
+                        int64_t dl = std::stoll(s_dl);
+                        last_stream_downloaded = dl;
+                        int64_t total_dl = completed_streams_bytes + dl;
+                        total_downloaded_ = total_dl;
+                        record_.downloaded_size = total_dl;
+
+                        if (s_tot != "NA" && !s_tot.empty()) {
+                            int64_t cur_tot = std::stoll(s_tot);
+                            if (cur_tot > 0) {
+                                int64_t candidate_tot = completed_streams_bytes + cur_tot;
+                                if (candidate_tot > record_.total_size || record_.total_size <= 0) {
+                                    record_.total_size = candidate_tot;
+                                }
+                            }
+                        }
+                        if (s_spd != "NA" && !s_spd.empty()) {
+                            record_.speed_bps = static_cast<int64_t>(std::stod(s_spd));
+                        }
+                        if (s_eta != "NA" && !s_eta.empty()) {
+                            int64_t eta_secs = std::stoll(s_eta);
+                            int h = static_cast<int>(eta_secs / 3600);
+                            int m = static_cast<int>((eta_secs % 3600) / 60);
+                            int s = static_cast<int>(eta_secs % 60);
+                            char buf[32];
+                            snprintf(buf, sizeof(buf), "%02d:%02d:%02d", h, m, s);
+                            record_.eta = buf;
+                        } else {
+                            record_.eta = "--:--:--";
+                        }
+                    } catch (...) {}
+
+                    record_.progress = (record_.total_size > 0) ? (static_cast<double>(record_.downloaded_size) / record_.total_size * 100.0) : 0.0;
+                    if (record_.progress > 100.0) record_.progress = 100.0;
+
+                    // Update synthetic segment statuses
+                    {
+                        std::lock_guard<std::mutex> lock(segments_mutex_);
+                        double pct = record_.progress;
+                        for (size_t si = 0; si < segments_.size(); ++si) {
+                            double seg_target = (si + 1) * 25.0;
+                            if (pct >= seg_target) {
+                                segments_[si].status = "done";
+                            } else if (pct >= si * 25.0) {
+                                segments_[si].status = "downloading";
+                            } else {
+                                segments_[si].status = "waiting";
+                            }
+                        }
+                    }
+
+                    if (++persist_counter % 2 == 0 && db_) {
+                        db_->update_progress(record_.id, record_.downloaded_size, record_.total_size, record_.progress, record_.speed_bps, "downloading");
+                    }
+                    if (progress_callback_) {
+                        progress_callback_(record_, segments_);
+                    }
+                }
+            }
+        }
+        fclose(stream);
+    }
+
+    int status = 0;
+    waitpid(pid, &status, 0);
+    ytdlp_pid_ = 0;
+
+    if (is_paused_) {
+        record_.status = "paused";
+        record_.speed_bps = 0;
+        if (db_) db_->update_progress(record_.id, record_.downloaded_size, record_.total_size, record_.progress, 0, "paused");
+        if (progress_callback_) progress_callback_(record_, segments_);
+        is_running_ = false;
+        return;
+    }
+
+    if (!is_running_) {
+        return;
+    }
+
+    // Check if output file was created or exists
+    bool file_exists = std::filesystem::exists(out_path);
+    if (!file_exists) {
+        std::string base_no_ext = out_path.substr(0, out_path.rfind('.'));
+        for (const auto& test_ext : {".mp4", ".webm", ".mkv", ".wav", ".mp3", ".m4a"}) {
+            if (std::filesystem::exists(base_no_ext + test_ext)) {
+                file_exists = true;
+                record_.filename = base_no_ext.substr(base_no_ext.rfind('/') + 1) + test_ext;
+                break;
+            }
+        }
+    }
+
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 0 && file_exists) {
+        record_.status = "completed";
+        record_.progress = 100.0;
+        record_.speed_bps = 0;
+        std::error_code ec;
+        auto sz = std::filesystem::file_size(record_.destination_dir + "/" + record_.filename, ec);
+        if (!ec && sz > 0) {
+            record_.total_size = sz;
+            record_.downloaded_size = sz;
+        }
+        {
+            std::lock_guard<std::mutex> lock(segments_mutex_);
+            for (auto& s : segments_) s.status = "done";
+        }
+        if (db_) db_->update_progress(record_.id, record_.total_size, record_.total_size, 100.0, 0, "completed");
+        if (progress_callback_) progress_callback_(record_, segments_);
+    } else {
+        record_.status = "error";
+        record_.speed_bps = 0;
+        if (db_) db_->update_progress(record_.id, record_.downloaded_size, record_.total_size, record_.progress, 0, "error");
+        if (progress_callback_) progress_callback_(record_, segments_);
+    }
+    is_running_ = false;
+}
+
+void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end, const std::string& iface_name) {
+    if (end > 0 && start > end) {
+        std::lock_guard<std::mutex> lock(segments_mutex_);
+        if (segment_idx < static_cast<int>(segments_.size())) {
+            segments_[segment_idx].status = "done";
+        }
+        return;
+    }
+
+    try {
+        std::filesystem::create_directories(record_.destination_dir);
+    } catch (...) {}
+
+    std::string full_path = record_.destination_dir + "/" + record_.filename;
+    int fd = open(full_path.c_str(), O_CREAT | O_WRONLY, 0644);
+    if (fd < 0) {
+        std::cerr << "[ERROR] Cannot open destination file: " << full_path << std::endl;
+        std::lock_guard<std::mutex> lock(segments_mutex_);
+        if (segment_idx < static_cast<int>(segments_.size())) {
+            segments_[segment_idx].status = "error";
+        }
+        return;
+    }
+
+    CURL* curl = curl_easy_init();
+    if (!curl) {
+        close(fd);
+        std::lock_guard<std::mutex> lock(segments_mutex_);
+        if (segment_idx < static_cast<int>(segments_.size())) {
+            segments_[segment_idx].status = "error";
+        }
+        return;
+    }
+
+    WriteContext ctx{
+        .fd = fd,
+        .current_offset = start,
+        .total_downloaded = &total_downloaded_,
+        .segment = nullptr,
+        .segment_mutex = &segments_mutex_,
+        .is_paused = &is_paused_,
+        .is_running = &is_running_,
+        .curl = curl
+    };
+
+    {
+        std::lock_guard<std::mutex> lock(segments_mutex_);
+        if (segment_idx < static_cast<int>(segments_.size())) {
+            ctx.segment = &segments_[segment_idx];
+        }
+    }
+
+    curl_easy_setopt(curl, CURLOPT_URL, record_.source_url.c_str());
+    struct curl_slist* http_headers = nullptr;
+    if (record_.source_url.find("googlevideo") != std::string::npos || record_.source_url.find("youtube") != std::string::npos || record_.source_url.find("videoplayback") != std::string::npos) {
+        curl_easy_setopt(curl, CURLOPT_REFERER, "https://www.youtube.com/");
+        http_headers = curl_slist_append(http_headers, "Origin: https://www.youtube.com");
+        http_headers = curl_slist_append(http_headers, "Sec-Fetch-Mode: cors");
+        http_headers = curl_slist_append(http_headers, "Sec-Fetch-Site: cross-site");
+        http_headers = curl_slist_append(http_headers, "Sec-Fetch-Dest: video");
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, http_headers);
+    }
+    if (record_.total_size > 0 && end >= start) {
+        std::string range_str = std::to_string(start) + "-" + std::to_string(end);
+        curl_easy_setopt(curl, CURLOPT_RANGE, range_str.c_str());
+    }
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_write_callback);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
+
+    // Fast cancel / abort callback
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, curl_xferinfo_callback);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &ctx);
+
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+
+    // Bind to specific interface (en7 or en0) for true network bonding!
+    if (!iface_name.empty()) {
+        curl_easy_setopt(curl, CURLOPT_INTERFACE, iface_name.c_str());
+    }
+
+    CURLcode res = curl_easy_perform(curl);
+    if (res != CURLE_OK && !iface_name.empty() && !is_paused_ && is_running_) {
+        // Fallback to default route if interface binding rejected
+        curl_easy_setopt(curl, CURLOPT_INTERFACE, nullptr);
+        res = curl_easy_perform(curl);
+    }
+
+    if (http_headers) {
+        curl_slist_free_all(http_headers);
+    }
+
+    long http_code = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
+    bool http_failed = (http_code >= 400);
+
+    {
+        std::lock_guard<std::mutex> lock(segments_mutex_);
+        if (segment_idx < static_cast<int>(segments_.size())) {
+            int64_t seg_cap = (segments_[segment_idx].end_byte > 0) ? (segments_[segment_idx].end_byte - segments_[segment_idx].start_byte + 1) : record_.total_size;
+            if (http_failed) {
+                segments_[segment_idx].status = "error";
+            } else if ((res == CURLE_OK || res == CURLE_WRITE_ERROR) && seg_cap > 0 && segments_[segment_idx].downloaded_bytes >= seg_cap) {
+                segments_[segment_idx].status = "done";
+            } else if (is_paused_ || !is_running_) {
+                segments_[segment_idx].status = "paused";
+            } else if (res == CURLE_OK && segments_[segment_idx].downloaded_bytes > 0) {
+                segments_[segment_idx].status = "done";
+            } else {
+                segments_[segment_idx].status = "error";
+            }
+        }
+    }
+
+    curl_easy_cleanup(curl);
+    close(fd);
+}
+
+} // namespace turbobond

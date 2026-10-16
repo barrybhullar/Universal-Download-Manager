@@ -1,0 +1,413 @@
+#import "DownloadConfirmationDialog.h"
+#include <filesystem>
+#include <algorithm>
+
+static inline std::string toCppString(NSString* nsStr) {
+    if (!nsStr) return "";
+    const char* utf8 = [nsStr UTF8String];
+    if (utf8) return std::string(utf8);
+    const char* lossy = [nsStr cStringUsingEncoding:NSISOLatin1StringEncoding];
+    return lossy ? std::string(lossy) : "";
+}
+
+static inline NSString* toNSString(const std::string& str) {
+    if (str.empty()) return @"";
+    NSString* ns = [NSString stringWithUTF8String:str.c_str()];
+    if (!ns) {
+        ns = [[NSString alloc] initWithBytes:str.data() length:str.length() encoding:NSISOLatin1StringEncoding];
+    }
+    return ns ? ns : @"";
+}
+
+@interface DownloadConfirmationDialog () <NSTextFieldDelegate>
+@end
+
+@implementation DownloadConfirmationDialog {
+    std::string _downloadId;
+    std::string _url;
+    std::string _filename;
+    std::string _destDir;
+    std::shared_ptr<turbobond::Orchestrator> _orchestrator;
+
+    NSTextField* _urlField;
+    NSTextField* _filenameField;
+    NSTextField* _destDirField;
+    NSPopUpButton* _categoryPopUp;
+    NSTextField* _sizeLabel;
+
+    NSButton* _startBtn;
+    NSButton* _laterBtn;
+    NSButton* _cancelBtn;
+
+    NSTimer* _pollTimer;
+}
+
+- (NSString*)detectCategoryForFilename:(const std::string&)fn url:(const std::string&)u {
+    std::string s = fn;
+    for (auto& c : s) c = std::tolower(c);
+    std::string uLower = u;
+    for (auto& c : uLower) c = std::tolower(c);
+
+    // Video
+    if (s.ends_with(".mp4") || s.ends_with(".mkv") || s.ends_with(".webm") ||
+        s.ends_with(".mov") || s.ends_with(".avi") || s.ends_with(".flv") ||
+        s.ends_with(".wmv") || s.ends_with(".m4v") || s.ends_with(".ts") ||
+        s.ends_with(".3gp") || s.find("video") != std::string::npos ||
+        uLower.find("googlevideo") != std::string::npos || uLower.find("youtube.com") != std::string::npos ||
+        uLower.find("videoplayback") != std::string::npos || uLower.find("mime=video") != std::string::npos ||
+        uLower.find("mime%2fvideo") != std::string::npos) {
+        return @"Video";
+    }
+
+    // Audio
+    if (s.ends_with(".mp3") || s.ends_with(".m4a") || s.ends_with(".flac") ||
+        s.ends_with(".wav") || s.ends_with(".aac") || s.ends_with(".ogg") ||
+        s.ends_with(".opus") || s.ends_with(".wma") || s.find("audio") != std::string::npos ||
+        uLower.find("mime=audio") != std::string::npos || uLower.find("mime%2faudio") != std::string::npos) {
+        return @"Audio";
+    }
+
+    // Compressed
+    if (s.ends_with(".zip") || s.ends_with(".rar") || s.ends_with(".7z") ||
+        s.ends_with(".tar") || s.ends_with(".gz") || s.ends_with(".bz2") ||
+        s.ends_with(".xz") || s.ends_with(".iso")) {
+        return @"Compressed";
+    }
+
+    // Documents
+    if (s.ends_with(".pdf") || s.ends_with(".doc") || s.ends_with(".docx") ||
+        s.ends_with(".txt") || s.ends_with(".xlsx") || s.ends_with(".xls") ||
+        s.ends_with(".pptx") || s.ends_with(".epub") || s.ends_with(".rtf")) {
+        return @"Documents";
+    }
+
+    // Programs
+    if (s.ends_with(".dmg") || s.ends_with(".pkg") || s.ends_with(".exe") ||
+        s.ends_with(".app") || s.ends_with(".msi") || s.ends_with(".apk")) {
+        return @"Programs";
+    }
+
+    return @"General";
+}
+
+- (instancetype)initWithDownloadId:(const std::string&)downloadId
+                               url:(const std::string&)url
+                          filename:(const std::string&)filename
+                           destDir:(const std::string&)destDir
+                      orchestrator:(std::shared_ptr<turbobond::Orchestrator>)orchestrator {
+    NSRect frame = NSMakeRect(0, 0, 560, 240);
+    NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable;
+
+    NSWindow* window = [[NSWindow alloc] initWithContentRect:frame
+                                                   styleMask:style
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+    self = [super initWithWindow:window];
+    if (self) {
+        _downloadId = downloadId;
+        _url = url;
+        _filename = filename;
+        _destDir = destDir;
+        _orchestrator = orchestrator;
+
+        // Auto-detect Category
+        NSString* detectedCat = [self detectCategoryForFilename:_filename url:_url];
+
+        // If filename is empty or generic .bin on a video stream, improve it
+        if (_filename.empty() || _filename.ends_with(".bin")) {
+            if ([detectedCat isEqualToString:@"Video"]) {
+                _filename = "YouTube_Video.mp4";
+            } else if ([detectedCat isEqualToString:@"Audio"]) {
+                _filename = "Audio_Track.mp3";
+            }
+        }
+
+        // Set destination folder based on detected category
+        NSString* homeDir = NSHomeDirectory();
+        NSString* catFolder = [homeDir stringByAppendingPathComponent:[NSString stringWithFormat:@"Downloads/%@", detectedCat]];
+        _destDir = toCppString(catFolder);
+        try {
+            std::filesystem::create_directories(_destDir);
+        } catch (...) {}
+
+        [window setTitle:@"Download File Info"];
+        [window center];
+        [window setLevel:NSFloatingWindowLevel];
+        window.releasedWhenClosed = NO;
+
+        [self setupUI:window detectedCategory:detectedCat];
+        [window orderFrontRegardless];
+
+        _pollTimer = [NSTimer scheduledTimerWithTimeInterval:0.25
+                                                      target:self
+                                                    selector:@selector(pollTaskStatus)
+                                                    userInfo:nil
+                                                     repeats:YES];
+        [[NSRunLoop currentRunLoop] addTimer:_pollTimer forMode:NSRunLoopCommonModes];
+        [self pollTaskStatus];
+    }
+    return self;
+}
+
+- (void)setupUI:(NSWindow*)window detectedCategory:(NSString*)detectedCat {
+    NSView* cv = window.contentView;
+    cv.wantsLayer = YES;
+
+    // Header label
+    NSTextField* headerLabel = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 202, 520, 22)];
+    headerLabel.stringValue = @"Enter download details or click Start Download:";
+    headerLabel.font = [NSFont systemFontOfSize:13 weight:NSFontWeightBold];
+    headerLabel.editable = NO;
+    headerLabel.bezeled = NO;
+    headerLabel.drawsBackground = NO;
+    [cv addSubview:headerLabel];
+
+    // File name row (Address bar hidden per user request)
+    NSTextField* fnTitle = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 164, 90, 20)];
+    fnTitle.stringValue = @"File Name:";
+    fnTitle.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+    fnTitle.editable = NO;
+    fnTitle.bezeled = NO;
+    fnTitle.drawsBackground = NO;
+    fnTitle.alignment = NSTextAlignmentRight;
+    [cv addSubview:fnTitle];
+
+    _filenameField = [[NSTextField alloc] initWithFrame:NSMakeRect(118, 162, 422, 24)];
+    _filenameField.stringValue = toNSString(_filename);
+    _filenameField.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+    _filenameField.textColor = [NSColor controlTextColor];
+    _filenameField.backgroundColor = [NSColor textBackgroundColor];
+    _filenameField.bezeled = YES;
+    _filenameField.bezelStyle = NSTextFieldSquareBezel;
+    _filenameField.drawsBackground = YES;
+    _filenameField.editable = YES;
+    _filenameField.selectable = YES;
+    _filenameField.delegate = self;
+    [cv addSubview:_filenameField];
+
+    // Category row
+    NSTextField* catTitle = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 126, 90, 20)];
+    catTitle.stringValue = @"Category:";
+    catTitle.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+    catTitle.editable = NO;
+    catTitle.bezeled = NO;
+    catTitle.drawsBackground = NO;
+    catTitle.alignment = NSTextAlignmentRight;
+    [cv addSubview:catTitle];
+
+    _categoryPopUp = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(118, 122, 200, 26) pullsDown:NO];
+    [_categoryPopUp addItemsWithTitles:@[@"Video", @"Audio", @"Compressed", @"Documents", @"Programs", @"General"]];
+    _categoryPopUp.target = self;
+    _categoryPopUp.action = @selector(onCategoryChanged:);
+    [_categoryPopUp selectItemWithTitle:detectedCat];
+    [cv addSubview:_categoryPopUp];
+
+    // Save To row
+    NSTextField* saveTitle = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 88, 90, 20)];
+    saveTitle.stringValue = @"Save To:";
+    saveTitle.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+    saveTitle.editable = NO;
+    saveTitle.bezeled = NO;
+    saveTitle.drawsBackground = NO;
+    saveTitle.alignment = NSTextAlignmentRight;
+    [cv addSubview:saveTitle];
+
+    _destDirField = [[NSTextField alloc] initWithFrame:NSMakeRect(118, 86, 320, 24)];
+    _destDirField.stringValue = toNSString(_destDir);
+    _destDirField.font = [NSFont systemFontOfSize:11];
+    _destDirField.textColor = [NSColor controlTextColor];
+    _destDirField.backgroundColor = [NSColor textBackgroundColor];
+    _destDirField.bezeled = YES;
+    _destDirField.bezelStyle = NSTextFieldSquareBezel;
+    _destDirField.drawsBackground = YES;
+    _destDirField.editable = YES;
+    _destDirField.selectable = YES;
+    [cv addSubview:_destDirField];
+
+    NSButton* browseBtn = [[NSButton alloc] initWithFrame:NSMakeRect(444, 84, 96, 26)];
+    browseBtn.title = @"Browse...";
+    browseBtn.bezelStyle = NSBezelStyleRounded;
+    browseBtn.target = self;
+    browseBtn.action = @selector(onBrowseClicked);
+    [cv addSubview:browseBtn];
+
+    // File size row
+    NSTextField* sizeTitle = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 52, 90, 20)];
+    sizeTitle.stringValue = @"File Size:";
+    sizeTitle.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+    sizeTitle.editable = NO;
+    sizeTitle.bezeled = NO;
+    sizeTitle.drawsBackground = NO;
+    sizeTitle.alignment = NSTextAlignmentRight;
+    [cv addSubview:sizeTitle];
+
+    _sizeLabel = [[NSTextField alloc] initWithFrame:NSMakeRect(118, 52, 422, 20)];
+    _sizeLabel.stringValue = @"Estimating size...";
+    _sizeLabel.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
+    _sizeLabel.editable = NO;
+    _sizeLabel.bezeled = NO;
+    _sizeLabel.drawsBackground = NO;
+    _sizeLabel.textColor = [NSColor controlAccentColor];
+    [cv addSubview:_sizeLabel];
+
+    // Pre-buffering runs silently in background (UI box removed per user request)
+
+    // Bottom Action Buttons
+    _cancelBtn = [[NSButton alloc] initWithFrame:NSMakeRect(20, 14, 100, 32)];
+    _cancelBtn.title = @"Cancel";
+    _cancelBtn.bezelStyle = NSBezelStyleRounded;
+    _cancelBtn.target = self;
+    _cancelBtn.action = @selector(onCancelClicked);
+    [cv addSubview:_cancelBtn];
+
+    _laterBtn = [[NSButton alloc] initWithFrame:NSMakeRect(280, 14, 130, 32)];
+    _laterBtn.title = @"Download Later";
+    _laterBtn.bezelStyle = NSBezelStyleRounded;
+    _laterBtn.target = self;
+    _laterBtn.action = @selector(onLaterClicked);
+    [cv addSubview:_laterBtn];
+
+    _startBtn = [[NSButton alloc] initWithFrame:NSMakeRect(414, 14, 130, 32)];
+    _startBtn.title = @"Start Download";
+    _startBtn.bezelStyle = NSBezelStyleRounded;
+    _startBtn.keyEquivalent = @"\r";
+    _startBtn.target = self;
+    _startBtn.action = @selector(onStartClicked);
+    [cv addSubview:_startBtn];
+}
+
+- (void)controlTextDidChange:(NSNotification *)obj {
+    if (obj.object == _filenameField) {
+        std::string newFn = toCppString(_filenameField.stringValue);
+        NSString* cat = [self detectCategoryForFilename:newFn url:_url];
+        [_categoryPopUp selectItemWithTitle:cat];
+        
+        NSString* homeDir = NSHomeDirectory();
+        NSString* newDir = [homeDir stringByAppendingPathComponent:[NSString stringWithFormat:@"Downloads/%@", cat]];
+        _destDirField.stringValue = newDir;
+    }
+}
+
+- (void)pollTaskStatus {
+    if (!_orchestrator) return;
+    auto task = _orchestrator->get_task(_downloadId);
+    if (!task) return;
+
+    int64_t total = task->get_total_size();
+
+    if (total > 0) {
+        double mb = static_cast<double>(total) / (1024.0 * 1024.0);
+        if (mb >= 1024.0) {
+            double gb = mb / 1024.0;
+            _sizeLabel.stringValue = [NSString stringWithFormat:@"%.2f GB (%lld bytes)", gb, (long long)total];
+        } else {
+            _sizeLabel.stringValue = [NSString stringWithFormat:@"%.2f MB (%lld bytes)", mb, (long long)total];
+        }
+        _sizeLabel.textColor = [NSColor labelColor];
+    }
+}
+
+- (void)onBrowseClicked {
+    NSOpenPanel* panel = [NSOpenPanel openPanel];
+    panel.canChooseFiles = NO;
+    panel.canChooseDirectories = YES;
+    panel.allowsMultipleSelection = NO;
+    panel.prompt = @"Select";
+
+    if ([panel runModal] == NSModalResponseOK) {
+        NSURL* url = [[panel URLs] firstObject];
+        if (url) {
+            _destDirField.stringValue = [url path];
+        }
+    }
+}
+
+- (void)onCategoryChanged:(id)sender {
+    (void)sender;
+    NSString* selectedCat = [_categoryPopUp titleOfSelectedItem];
+    if (!selectedCat) return;
+
+    NSString* homeDir = NSHomeDirectory();
+    NSString* newDir = [homeDir stringByAppendingPathComponent:[NSString stringWithFormat:@"Downloads/%@", selectedCat]];
+    _destDirField.stringValue = newDir;
+    try {
+        std::filesystem::create_directories(toCppString(newDir));
+    } catch (...) {}
+}
+
+- (void)stopTimer {
+    if (_pollTimer) {
+        [_pollTimer invalidate];
+        _pollTimer = nil;
+    }
+}
+
+- (void)onStartClicked {
+    [self stopTimer];
+    std::string finalName = toCppString(_filenameField.stringValue);
+    std::string finalDir = toCppString(_destDirField.stringValue);
+    if (finalName.empty()) finalName = _filename;
+    if (finalDir.empty()) {
+        finalDir = toCppString([NSHomeDirectory() stringByAppendingPathComponent:@"Downloads/General"]);
+    }
+
+    try {
+        std::filesystem::create_directories(finalDir);
+    } catch (...) {}
+
+    if (_orchestrator) {
+        _orchestrator->commit_download(_downloadId, finalName, finalDir);
+    }
+
+    NSString* dlId = toNSString(_downloadId);
+    [self close];
+
+    if (_delegate && [_delegate respondsToSelector:@selector(downloadDidStartWithId:)]) {
+        [_delegate downloadDidStartWithId:dlId];
+    }
+}
+
+- (void)onLaterClicked {
+    [self stopTimer];
+    std::string finalName = toCppString(_filenameField.stringValue);
+    std::string finalDir = toCppString(_destDirField.stringValue);
+    if (finalName.empty()) finalName = _filename;
+    if (finalDir.empty()) {
+        finalDir = toCppString([NSHomeDirectory() stringByAppendingPathComponent:@"Downloads/General"]);
+    }
+
+    try {
+        std::filesystem::create_directories(finalDir);
+    } catch (...) {}
+
+    if (_orchestrator) {
+        _orchestrator->download_later(_downloadId, finalName, finalDir);
+    }
+
+    NSString* dlId = toNSString(_downloadId);
+    [self close];
+
+    if (_delegate && [_delegate respondsToSelector:@selector(downloadDidSaveLaterWithId:)]) {
+        [_delegate downloadDidSaveLaterWithId:dlId];
+    }
+}
+
+- (void)onCancelClicked {
+    [self stopTimer];
+    if (_orchestrator) {
+        _orchestrator->discard_download(_downloadId);
+    }
+
+    NSString* dlId = toNSString(_downloadId);
+    [self close];
+
+    if (_delegate && [_delegate respondsToSelector:@selector(downloadDidCancelWithId:)]) {
+        [_delegate downloadDidCancelWithId:dlId];
+    }
+}
+
+- (void)dealloc {
+    [self stopTimer];
+}
+
+@end

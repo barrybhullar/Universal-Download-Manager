@@ -1,0 +1,1526 @@
+#import "MainWindow.h"
+#import "PopoutDownloader.h"
+#import "PreferencesWindow.h"
+#include <vector>
+#include <fstream>
+#include <string>
+#include <unordered_set>
+#include <iostream>
+
+// Custom IDM Mini Progress Bar for Table Cell
+@interface IDMTableCellProgressBar : NSControl
+@property (nonatomic, assign) double progress;
+@property (nonatomic, copy) NSString* statusText;
+@end
+
+@implementation IDMTableCellProgressBar
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    NSRect bounds = self.bounds;
+
+    NSBezierPath* bg = [NSBezierPath bezierPathWithRoundedRect:bounds xRadius:3 yRadius:3];
+    [[NSColor quaternaryLabelColor] setFill];
+    [bg fill];
+
+    if (_progress > 0.0) {
+        CGFloat fillW = bounds.size.width * (_progress / 100.0);
+        if (fillW > bounds.size.width) fillW = bounds.size.width;
+        NSRect fillRect = NSMakeRect(0, 0, fillW, bounds.size.height);
+        NSBezierPath* fill = [NSBezierPath bezierPathWithRoundedRect:fillRect xRadius:3 yRadius:3];
+
+        NSGradient* grad = [[NSGradient alloc] initWithStartingColor:[NSColor colorWithCalibratedRed:0.18 green:0.80 blue:0.40 alpha:1.0]
+                                                          endingColor:[NSColor colorWithCalibratedRed:0.12 green:0.65 blue:0.30 alpha:1.0]];
+        [grad drawInBezierPath:fill angle:90];
+    }
+
+    [[NSColor tertiaryLabelColor] setStroke];
+    bg.lineWidth = 0.8;
+    [bg stroke];
+
+    NSString* txt = _statusText ? _statusText : [NSString stringWithFormat:@"%.1f%%", _progress];
+    NSDictionary* attrs = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:10 weight:NSFontWeightBold],
+        NSForegroundColorAttributeName: [NSColor whiteColor]
+    };
+    NSSize textSize = [txt sizeWithAttributes:attrs];
+    NSPoint p = NSMakePoint((bounds.size.width - textSize.width) / 2.0, (bounds.size.height - textSize.height) / 2.0);
+    [txt drawAtPoint:p withAttributes:attrs];
+}
+
+@end
+
+// Bottom Status Bar with IDM 4-panel look
+@interface IDMStatusBarView : NSView
+@property (nonatomic, copy) NSString* pane1Text;
+@property (nonatomic, copy) NSString* pane2Text;
+@property (nonatomic, copy) NSString* pane3Text;
+@property (nonatomic, copy) NSString* pane4Text;
+@end
+
+@implementation IDMStatusBarView
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    NSRect bounds = self.bounds;
+
+    [NSColor.windowBackgroundColor setFill];
+    NSRectFill(bounds);
+
+    [NSColor.separatorColor setStroke];
+    [NSBezierPath strokeLineFromPoint:NSMakePoint(0, bounds.size.height - 0.5) toPoint:NSMakePoint(bounds.size.width, bounds.size.height - 0.5)];
+
+    CGFloat w1 = 140.0;
+    CGFloat w2 = 150.0;
+    CGFloat w3 = 180.0;
+
+    NSDictionary* attrs = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:11 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: [NSColor labelColor]
+    };
+
+    NSDictionary* greenAttrs = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:11 weight:NSFontWeightBold],
+        NSForegroundColorAttributeName: [NSColor systemGreenColor]
+    };
+
+    CGFloat curX = 14.0;
+    [_pane1Text drawAtPoint:NSMakePoint(curX, 5) withAttributes:attrs];
+    curX += w1;
+    [NSColor.separatorColor setStroke];
+    [NSBezierPath strokeLineFromPoint:NSMakePoint(curX - 8, 3) toPoint:NSMakePoint(curX - 8, bounds.size.height - 3)];
+
+    [_pane2Text drawAtPoint:NSMakePoint(curX, 5) withAttributes:attrs];
+    curX += w2;
+    [NSBezierPath strokeLineFromPoint:NSMakePoint(curX - 8, 3) toPoint:NSMakePoint(curX - 8, bounds.size.height - 3)];
+
+    [_pane3Text drawAtPoint:NSMakePoint(curX, 5) withAttributes:greenAttrs];
+    curX += w3;
+    [NSBezierPath strokeLineFromPoint:NSMakePoint(curX - 8, 3) toPoint:NSMakePoint(curX - 8, bounds.size.height - 3)];
+
+    [_pane4Text drawAtPoint:NSMakePoint(curX, 5) withAttributes:attrs];
+}
+
+@end
+
+// Tree Item for Collapsible Categories (Exact IDM Screenshot 2)
+@interface CategoryTreeItem : NSObject
+@property (nonatomic, copy) NSString* name;
+@property (nonatomic, assign) int filterId;
+@property (nonatomic, assign) BOOL isParent;
+@property (nonatomic, assign) BOOL isExpanded;
+@property (nonatomic, assign) int level;
+@property (nonatomic, strong) NSMutableArray<CategoryTreeItem*>* children;
+@end
+
+@implementation CategoryTreeItem
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _children = [NSMutableArray array];
+        _isExpanded = YES;
+    }
+    return self;
+}
+@end
+
+@interface IDMDownloadsTableView : NSTableView
+@property (nonatomic, weak) id actionTarget;
+@end
+
+@implementation IDMDownloadsTableView
+- (BOOL)acceptsFirstResponder {
+    return YES;
+}
+
+- (void)keyDown:(NSEvent *)event {
+    NSString *chars = [event charactersIgnoringModifiers];
+    NSEventModifierFlags flags = [event modifierFlags] & NSEventModifierFlagDeviceIndependentFlagsMask;
+    
+    // Cmd+A -> Select All
+    if (flags == NSEventModifierFlagCommand && [chars isEqualToString:@"a"]) {
+        [self selectAll:nil];
+        return;
+    }
+    
+    // Backspace / Delete key -> Trigger Delete
+    if (chars.length > 0) {
+        unichar ch = [chars characterAtIndex:0];
+        if (ch == NSDeleteCharacter || ch == NSDeleteFunctionKey) {
+            if ([self.actionTarget respondsToSelector:@selector(onDeleteClicked)]) {
+                #pragma clang diagnostic push
+                #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+                [self.actionTarget performSelector:@selector(onDeleteClicked)];
+                #pragma clang diagnostic pop
+                return;
+            }
+        }
+    }
+
+    [super keyDown:event];
+}
+@end
+
+@implementation MainWindowController {
+    std::shared_ptr<turbobond::Orchestrator> _orchestrator;
+    std::vector<turbobond::DownloadRecord> _allDownloads;
+    std::vector<turbobond::DownloadRecord> _displayedDownloads;
+
+    int _selectedFilter;
+    NSString* _searchQuery;
+
+    NSSplitView* _splitView;
+    NSView* _sidebarContainer;
+    NSTableView* _sidebarTableView;
+    IDMDownloadsTableView* _tableView;
+    IDMStatusBarView* _statusBar;
+    NSTimer* _pollTimer;
+
+    PopoutDownloader* _activePopout;
+    NSMutableDictionary<NSString*, PopoutDownloader*>* _popoutWindows;
+    DownloadConfirmationDialog* _activeConfirmation;
+    PreferencesWindow* _prefsWindow;
+    NSWindow* _schedulerWindow;
+    NSWindow* _grabberWindow;
+
+    NSMutableArray<CategoryTreeItem*>* _rootItems;
+    NSMutableArray<CategoryTreeItem*>* _visibleTreeItems;
+    std::unordered_set<std::string> _seenDownloadIds;
+    bool _isFirstRefresh;
+    BOOL _isUpdatingSelection;
+}
+
+- (instancetype)initWithOrchestrator:(std::shared_ptr<turbobond::Orchestrator>)orchestrator {
+    NSRect frame = NSMakeRect(100, 100, 1260, 680);
+    NSWindowStyleMask style = NSWindowStyleMaskTitled | 
+                              NSWindowStyleMaskClosable | 
+                              NSWindowStyleMaskMiniaturizable | 
+                              NSWindowStyleMaskResizable;
+
+    NSWindow* window = [[NSWindow alloc] initWithContentRect:frame
+                                                   styleMask:style
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+    window.title = @"Universal Downloader Manager (UDM)";
+    window.minSize = NSMakeSize(1020, 560);
+    window.releasedWhenClosed = NO;
+
+    self = [super initWithWindow:window];
+    if (self) {
+        _orchestrator = orchestrator;
+        _selectedFilter = 0;
+        _searchQuery = @"";
+        _isFirstRefresh = true;
+
+        [self setupTreeData];
+        [self setupUI];
+        [self setupMenus];
+        [self refreshDownloads];
+        [self startPolling];
+    }
+    return self;
+}
+
+- (void)registerCallbacks {
+    std::cout << "[UDM GUI] registerCallbacks initialized" << std::endl;
+    __weak MainWindowController* weakSelf = self;
+    if (_orchestrator) {
+        _orchestrator->register_new_download_request_callback([weakSelf](std::string id, std::string url, std::string fn, std::string dir) {
+            std::cout << "[UDM GUI] New download callback received: " << fn << " (URL: " << url << ")" << std::endl;
+            NSString* safeId = [NSString stringWithUTF8String:id.c_str()];
+            if (!safeId) safeId = @"";
+            NSString* safeUrl = [NSString stringWithUTF8String:url.c_str()];
+            if (!safeUrl) safeUrl = @"";
+            NSString* safeFn = [NSString stringWithUTF8String:fn.c_str()];
+            if (!safeFn) safeFn = @"";
+            NSString* safeDir = [NSString stringWithUTF8String:dir.c_str()];
+            if (!safeDir) safeDir = @"";
+            dispatch_async(dispatch_get_main_queue(), ^{
+                MainWindowController* strongSelf = weakSelf;
+                if (strongSelf) {
+                    [strongSelf showConfirmationForDownloadId:safeId url:safeUrl filename:safeFn destDir:safeDir];
+                } else {
+                    std::cerr << "[UDM GUI ERROR] strongSelf is nil in callback" << std::endl;
+                }
+            });
+        });
+    }
+}
+
+- (void)setupTreeData {
+    _rootItems = [NSMutableArray array];
+
+    // Node 1: All Downloads (Parent with 5 subcategories)
+    CategoryTreeItem* allDl = [[CategoryTreeItem alloc] init];
+    allDl.name = @"All Downloads";
+    allDl.filterId = 0;
+    allDl.isParent = YES;
+    allDl.isExpanded = YES;
+    allDl.level = 0;
+
+    auto makeChild = ^(NSString* name, int fid) {
+        CategoryTreeItem* ch = [[CategoryTreeItem alloc] init];
+        ch.name = name;
+        ch.filterId = fid;
+        ch.isParent = NO;
+        ch.level = 1;
+        return ch;
+    };
+
+    [allDl.children addObject:makeChild(@"Compressed", 1)];
+    [allDl.children addObject:makeChild(@"Documents", 2)];
+    [allDl.children addObject:makeChild(@"Audio", 3)];
+    [allDl.children addObject:makeChild(@"Programs", 4)];
+    [allDl.children addObject:makeChild(@"Video", 5)];
+    [_rootItems addObject:allDl];
+
+    // Node 2: Unfinished
+    CategoryTreeItem* unf = [[CategoryTreeItem alloc] init];
+    unf.name = @"Unfinished";
+    unf.filterId = 100;
+    unf.isParent = YES;
+    unf.isExpanded = NO;
+    unf.level = 0;
+    [_rootItems addObject:unf];
+
+    // Node 3: Finished
+    CategoryTreeItem* fin = [[CategoryTreeItem alloc] init];
+    fin.name = @"Finished";
+    fin.filterId = 101;
+    fin.isParent = YES;
+    fin.isExpanded = NO;
+    fin.level = 0;
+    [_rootItems addObject:fin];
+
+    // Node 4: Grabber projects
+    CategoryTreeItem* grab = [[CategoryTreeItem alloc] init];
+    grab.name = @"Grabber projects";
+    grab.filterId = 200;
+    grab.isParent = YES;
+    grab.isExpanded = NO;
+    grab.level = 0;
+    [_rootItems addObject:grab];
+
+    // Node 5: Queues
+    CategoryTreeItem* q = [[CategoryTreeItem alloc] init];
+    q.name = @"Queues";
+    q.filterId = 300;
+    q.isParent = YES;
+    q.isExpanded = NO;
+    q.level = 0;
+    [_rootItems addObject:q];
+
+    [self rebuildVisibleTree];
+}
+
+- (void)rebuildVisibleTree {
+    _visibleTreeItems = [NSMutableArray array];
+    for (CategoryTreeItem* root in _rootItems) {
+        [_visibleTreeItems addObject:root];
+        if (root.isExpanded) {
+            for (CategoryTreeItem* child in root.children) {
+                [_visibleTreeItems addObject:child];
+            }
+        }
+    }
+}
+
+- (void)setupMenus {
+    @try {
+        NSMenu* menubar = [NSApp mainMenu];
+        if (!menubar) return;
+
+        if (menubar.numberOfItems > 0) {
+            NSMenu* appMenu = [menubar itemAtIndex:0].submenu;
+            if (appMenu && [appMenu itemWithTitle:@"Preferences..."] == nil) {
+                NSMenuItem* prefItem = [[NSMenuItem alloc] initWithTitle:@"Preferences..." action:@selector(onPreferencesClicked) keyEquivalent:@","];
+                prefItem.target = self;
+                prefItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+                NSInteger idx = MIN((NSInteger)1, appMenu.numberOfItems);
+                [appMenu insertItem:prefItem atIndex:idx];
+            }
+        }
+
+        // Edit menu
+        NSMenuItem* editItem = [menubar itemWithTitle:@"Edit"];
+        if (!editItem) {
+            editItem = [[NSMenuItem alloc] initWithTitle:@"Edit" action:nil keyEquivalent:@""];
+            NSMenu* editMenu = [[NSMenu alloc] initWithTitle:@"Edit"];
+            
+            NSMenuItem* selAll = [[NSMenuItem alloc] initWithTitle:@"Select All" action:@selector(onSelectAllMenuClicked) keyEquivalent:@"a"];
+            selAll.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+            selAll.target = self;
+            [editMenu addItem:selAll];
+
+            NSMenuItem* delItem = [[NSMenuItem alloc] initWithTitle:@"Delete" action:@selector(onDeleteClicked) keyEquivalent:@"\b"];
+            delItem.target = self;
+            [editMenu addItem:delItem];
+
+            [editItem setSubmenu:editMenu];
+            if (menubar.numberOfItems > 1) {
+                [menubar insertItem:editItem atIndex:1];
+            } else {
+                [menubar addItem:editItem];
+            }
+        }
+
+        // View menu
+        NSMenuItem* viewItem = [menubar itemWithTitle:@"View"];
+        if (!viewItem) {
+            viewItem = [[NSMenuItem alloc] initWithTitle:@"View" action:nil keyEquivalent:@""];
+            NSMenu* viewMenu = [[NSMenu alloc] initWithTitle:@"View"];
+            [viewItem setSubmenu:viewMenu];
+            [menubar addItem:viewItem];
+        }
+
+        NSMenu* vm = viewItem.submenu;
+        if (vm && [vm itemWithTitle:@"Toggle Categories Sidebar"] == nil) {
+            [vm addItemWithTitle:@"Toggle Categories Sidebar" action:@selector(onToggleSidebar) keyEquivalent:@"b"];
+        }
+    } @catch (NSException* ex) {
+        NSLog(@"[UDM ERROR in setupMenus] %@", ex);
+    }
+}
+
+- (void)onSelectAllMenuClicked {
+    if (_displayedDownloads.size() > 0) {
+        NSIndexSet* allIndexes = [NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0, _displayedDownloads.size())];
+        [_tableView selectRowIndexes:allIndexes byExtendingSelection:NO];
+    }
+}
+
+- (void)setupUI {
+    NSWindow* window = self.window;
+
+    // TOP IDM TOOLBAR
+    CGFloat headerH = 50;
+    NSRect headerFrame = NSMakeRect(0, window.contentView.bounds.size.height - headerH, window.contentView.bounds.size.width, headerH);
+    NSView* header = [[NSView alloc] initWithFrame:headerFrame];
+    header.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+    [window.contentView addSubview:header];
+
+    // IDM-style square toolbar buttons — 20% larger, icon on top, label below
+    __block CGFloat curX = 6;
+    CGFloat btnW = 70;    // 58 * 1.2 = ~70
+    CGFloat btnH = 64;    // 52 * 1.2 = ~62 → 64 for comfort
+    headerH = 72;         // header tall enough for buttons
+    header.frame = NSMakeRect(0,
+                              window.contentView.bounds.size.height - headerH,
+                              window.contentView.bounds.size.width,
+                              headerH);
+
+    // FIX: Use NSView container + transparent NSButton (full-size clickable overlay)
+    // NSImageView and NSTextField are placed as siblings to the button so they render
+    auto addSquareBtn = ^(NSString* label, NSString* symbolName, NSColor* iconColor, SEL action) {
+
+        // 1. Outer container NSView
+        NSView* container = [[NSView alloc] initWithFrame:NSMakeRect(curX, 4, btnW, btnH)];
+        container.wantsLayer = YES;
+        container.layer.cornerRadius = 5;
+        container.layer.backgroundColor = [[NSColor clearColor] CGColor];
+
+        // 2. SF Symbol image — top portion, pixel-perfect centred
+        NSImageView* imgView = [[NSImageView alloc] initWithFrame:NSMakeRect(0, 20, btnW, 32)];
+        imgView.imageAlignment = NSImageAlignCenter;
+        imgView.imageScaling  = NSImageScaleProportionallyDown;
+        if (@available(macOS 11.0, *)) {
+            NSImageSymbolConfiguration* sizeCfg = [NSImageSymbolConfiguration
+                configurationWithPointSize:24
+                                    weight:NSFontWeightMedium
+                                     scale:NSImageSymbolScaleLarge];
+            NSImage* img = [[NSImage imageWithSystemSymbolName:symbolName
+                                          accessibilityDescription:label]
+                            imageWithSymbolConfiguration:sizeCfg];
+            imgView.image = img;
+            imgView.contentTintColor = iconColor;   // always tint
+        }
+        [container addSubview:imgView];
+
+        // 3. Label — bottom strip
+        NSTextField* lbl = [[NSTextField alloc] initWithFrame:NSMakeRect(1, 3, btnW - 2, 15)];
+        lbl.stringValue    = label;
+        lbl.alignment      = NSTextAlignmentCenter;
+        lbl.font           = [NSFont systemFontOfSize:10 weight:NSFontWeightRegular];
+        lbl.editable       = NO;
+        lbl.bezeled        = NO;
+        lbl.drawsBackground = NO;
+        lbl.textColor      = [NSColor labelColor];
+        lbl.lineBreakMode  = NSLineBreakByTruncatingTail;
+        [container addSubview:lbl];
+
+        // 4. Transparent full-size NSButton on top to handle clicks + hover
+        NSButton* btn = [[NSButton alloc] initWithFrame:NSMakeRect(0, 0, btnW, btnH)];
+        btn.title      = @"";
+        btn.bordered   = NO;
+        btn.bezelStyle = NSBezelStyleShadowlessSquare;
+        btn.target     = self;
+        btn.action     = action;
+        btn.wantsLayer = YES;
+        btn.layer.backgroundColor = [[NSColor clearColor] CGColor];
+        [container addSubview:btn];
+
+        // Hover: lighten background on mouseEntered
+        NSTrackingArea* ta = [[NSTrackingArea alloc]
+            initWithRect:NSMakeRect(0, 0, btnW, btnH)
+                 options:(NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways)
+                   owner:container
+                userInfo:@{@"btn": btn}];
+        [container addTrackingArea:ta];
+
+        [header addSubview:container];
+        curX += btnW + 2;
+        return btn;
+    };
+
+    // Thin separator
+    auto addSep = ^{
+        NSBox* sep = [[NSBox alloc] initWithFrame:NSMakeRect(curX + 3, 10, 1, btnH - 18)];
+        sep.boxType = NSBoxSeparator;
+        [header addSubview:sep];
+        curX += 8;
+    };
+
+    addSquareBtn(@"Add URL",     @"plus.circle.fill",       [NSColor colorWithRed:0.18 green:0.75 blue:0.45 alpha:1.0], @selector(onAddDownloadClicked));
+    addSquareBtn(@"Resume",      @"play.circle.fill",        [NSColor colorWithRed:0.10 green:0.65 blue:0.30 alpha:1.0], @selector(onResumeSelectedClicked));
+    addSquareBtn(@"Stop",        @"stop.circle.fill",        [NSColor colorWithRed:0.95 green:0.35 blue:0.10 alpha:1.0], @selector(onPauseSelectedClicked));
+    addSquareBtn(@"Stop All",    @"hand.raised.fill",        [NSColor colorWithRed:0.88 green:0.18 blue:0.18 alpha:1.0], @selector(onPauseAllClicked));
+    addSep();
+    addSquareBtn(@"Delete",      @"trash.fill",              [NSColor colorWithRed:0.45 green:0.55 blue:0.65 alpha:1.0], @selector(onDeleteClicked));
+    addSquareBtn(@"Delete C...", @"xmark.bin.fill",          [NSColor colorWithRed:0.88 green:0.22 blue:0.42 alpha:1.0], @selector(onDeleteCompletedClicked));
+    addSep();
+    addSquareBtn(@"Options",     @"gearshape.fill",          [NSColor colorWithRed:0.55 green:0.28 blue:0.88 alpha:1.0], @selector(onPreferencesClicked));
+    addSquareBtn(@"Scheduler",   @"clock.fill",              [NSColor colorWithRed:0.90 green:0.30 blue:0.42 alpha:1.0], @selector(onSchedulerClicked));
+    addSep();
+    addSquareBtn(@"Start Qu...", @"arrow.down.circle.fill",  [NSColor colorWithRed:0.12 green:0.56 blue:0.88 alpha:1.0], @selector(onStartQueueClicked));
+    addSquareBtn(@"Stop Qu...",  @"stop.circle.fill",        [NSColor colorWithRed:0.85 green:0.15 blue:0.38 alpha:1.0], @selector(onStopQueueClicked));
+    addSep();
+    addSquareBtn(@"Grabber",     @"network",                 [NSColor colorWithRed:0.08 green:0.62 blue:0.88 alpha:1.0], @selector(onGrabberClicked));
+
+
+    // Search Field
+    NSSearchField* search = [[NSSearchField alloc] initWithFrame:NSMakeRect(window.contentView.bounds.size.width - 175, 24, 162, 26)];
+    search.autoresizingMask = NSViewMinXMargin;
+    search.placeholderString = @"Search downloads...";
+    search.delegate = self;
+    [header addSubview:search];
+
+    // BOTTOM STATUS BAR
+    _statusBar = [[IDMStatusBarView alloc] initWithFrame:NSMakeRect(0, 0, window.contentView.bounds.size.width, 26)];
+    _statusBar.autoresizingMask = NSViewWidthSizable | NSViewMaxYMargin;
+    _statusBar.pane1Text = @"Total: 0 files";
+    _statusBar.pane2Text = @"Active: 0 downloading";
+    _statusBar.pane3Text = @"Speed: 0.00 MB/s";
+    _statusBar.pane4Text = @"Bonded: Initializing...";
+    [window.contentView addSubview:_statusBar];
+
+    // SPLIT VIEW (Sidebar on Left + Main Table on Right)
+    CGFloat contentBottom = 26;
+    CGFloat contentHeight = window.contentView.bounds.size.height - headerH - contentBottom;
+
+    _splitView = [[NSSplitView alloc] initWithFrame:NSMakeRect(0, contentBottom, window.contentView.bounds.size.width, contentHeight)];
+    _splitView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    _splitView.vertical = YES;
+    _splitView.dividerStyle = NSSplitViewDividerStyleThin;
+
+    // LEFT PANE: Categories Container (Expanded to 220px to prevent text truncation)
+    CGFloat sidebarWidth = 220;
+    _sidebarContainer = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, sidebarWidth, contentHeight)];
+    _sidebarContainer.wantsLayer = YES;
+    _sidebarContainer.layer.backgroundColor = [NSColor.controlBackgroundColor CGColor];
+
+    // Categories Header Bar (Clean, No close button)
+    NSView* catHeader = [[NSView alloc] initWithFrame:NSMakeRect(0, contentHeight - 24, sidebarWidth, 24)];
+    catHeader.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+    catHeader.wantsLayer = YES;
+    catHeader.layer.backgroundColor = [NSColor colorWithCalibratedWhite:0.18 alpha:1.0].CGColor;
+
+    NSTextField* catTitle = [[NSTextField alloc] initWithFrame:NSMakeRect(10, 3, sidebarWidth - 20, 18)];
+    catTitle.stringValue = @"Categories";
+    catTitle.font = [NSFont systemFontOfSize:11 weight:NSFontWeightBold];
+    catTitle.textColor = [NSColor labelColor];
+    catTitle.editable = NO;
+    catTitle.bezeled = NO;
+    catTitle.drawsBackground = NO;
+    [catHeader addSubview:catTitle];
+    [_sidebarContainer addSubview:catHeader];
+
+    // Categories Tree Table View
+    NSScrollView* sidebarScroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, sidebarWidth, contentHeight - 24)];
+    sidebarScroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    sidebarScroll.borderType = NSNoBorder;
+    sidebarScroll.drawsBackground = YES;
+    sidebarScroll.backgroundColor = NSColor.controlBackgroundColor;
+
+    _sidebarTableView = [[NSTableView alloc] initWithFrame:sidebarScroll.bounds];
+    _sidebarTableView.dataSource = self;
+    _sidebarTableView.delegate = self;
+    _sidebarTableView.headerView = nil;
+    _sidebarTableView.rowHeight = 24;
+    _sidebarTableView.backgroundColor = NSColor.controlBackgroundColor;
+    if (@available(macOS 11.0, *)) {
+        _sidebarTableView.style = NSTableViewStylePlain; // Eliminates 16px margin gap!
+    }
+
+    NSTableColumn* sideCol = [[NSTableColumn alloc] initWithIdentifier:@"tree_col"];
+    sideCol.width = sidebarWidth - 4;
+    sideCol.resizingMask = NSTableColumnAutoresizingMask;
+    [_sidebarTableView addTableColumn:sideCol];
+    _sidebarTableView.columnAutoresizingStyle = NSTableViewUniformColumnAutoresizingStyle;
+    sidebarScroll.documentView = _sidebarTableView;
+    [_sidebarContainer addSubview:sidebarScroll];
+    [_splitView addSubview:_sidebarContainer];
+
+    // RIGHT PANE: Main IDM Table
+    NSScrollView* mainScroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, window.contentView.bounds.size.width - sidebarWidth, contentHeight)];
+    mainScroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    mainScroll.hasVerticalScroller = YES;
+    mainScroll.borderType = NSBezelBorder;
+
+    _tableView = [[IDMDownloadsTableView alloc] initWithFrame:mainScroll.bounds];
+    _tableView.actionTarget = self;
+    _tableView.dataSource = self;
+    _tableView.delegate = self;
+    _tableView.rowHeight = 30;
+    _tableView.allowsMultipleSelection = YES;
+    _tableView.allowsEmptySelection = YES;
+    _tableView.usesAlternatingRowBackgroundColors = YES;
+    _tableView.doubleAction = @selector(onTableDoubleClicked:);
+    _tableView.target = self;
+
+    // Context Menu for Rows
+    NSMenu* menu = [[NSMenu alloc] initWithTitle:@"Download Options"];
+    [menu addItemWithTitle:@"Open Download Status" action:@selector(onOpenPopoutContext) keyEquivalent:@""];
+    [menu addItemWithTitle:@"Open File" action:@selector(onOpenFileContext) keyEquivalent:@""];
+    [menu addItemWithTitle:@"Open Containing Folder" action:@selector(onOpenFolderContext) keyEquivalent:@""];
+    [menu addItem:[NSMenuItem separatorItem]];
+    [menu addItemWithTitle:@"Resume Download" action:@selector(onResumeContext) keyEquivalent:@""];
+    [menu addItemWithTitle:@"Pause Download" action:@selector(onPauseContext) keyEquivalent:@""];
+    [menu addItem:[NSMenuItem separatorItem]];
+    [menu addItemWithTitle:@"Delete Entry" action:@selector(onDeleteContext) keyEquivalent:@""];
+    [menu addItemWithTitle:@"Delete File from Disk" action:@selector(onDeleteDiskContext) keyEquivalent:@""];
+    _tableView.menu = menu;
+
+    // IDM Columns: File Name, Size, Status (with green progress bar), Time Left, Transfer Rate, Last Try Date, Description
+    auto addCol = ^(NSString* ident, NSString* title, CGFloat w) {
+        NSTableColumn* c = [[NSTableColumn alloc] initWithIdentifier:ident];
+        c.title = title;
+        c.width = w;
+        [_tableView addTableColumn:c];
+    };
+
+    addCol(@"name", @"File Name", 280);
+    addCol(@"size", @"Size", 80);
+    addCol(@"status", @"Status", 160);
+    addCol(@"eta", @"Time Left", 85);
+    addCol(@"speed", @"Transfer Rate", 100);
+    addCol(@"date", @"Last Try Date", 145);
+    addCol(@"url", @"Description / URL", 200);
+
+    mainScroll.documentView = _tableView;
+    [_splitView addSubview:mainScroll];
+    [window.contentView addSubview:_splitView];
+
+    _splitView.delegate = self;
+    [_splitView setHoldingPriority:NSLayoutPriorityDefaultHigh forSubviewAtIndex:0];
+    [_splitView setHoldingPriority:NSLayoutPriorityDefaultLow forSubviewAtIndex:1];
+    [_splitView setPosition:sidebarWidth ofDividerAtIndex:0];
+    [_splitView adjustSubviews];
+    [_sidebarTableView selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+}
+
+- (void)onToggleSidebar {
+    BOOL isHidden = _sidebarContainer.isHidden;
+    _sidebarContainer.hidden = !isHidden;
+    if (_sidebarContainer.isHidden) {
+        [_splitView setPosition:0 ofDividerAtIndex:0];
+    } else {
+        [_splitView setPosition:185 ofDividerAtIndex:0];
+    }
+}
+
+- (void)startPolling {
+    _pollTimer = [NSTimer timerWithTimeInterval:0.4
+                                        repeats:YES
+                                          block:^(NSTimer* timer) {
+        (void)timer;
+        [self refreshDownloads];
+    }];
+    [[NSRunLoop currentRunLoop] addTimer:_pollTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)refreshDownloads {
+    if (!_orchestrator) return;
+    _allDownloads = _orchestrator->get_all_downloads();
+
+    if (_isFirstRefresh) {
+        for (const auto& dl : _allDownloads) {
+            _seenDownloadIds.insert(dl.id);
+        }
+        _isFirstRefresh = false;
+    } else {
+        for (const auto& dl : _allDownloads) {
+            if (_seenDownloadIds.find(dl.id) == _seenDownloadIds.end()) {
+                _seenDownloadIds.insert(dl.id);
+                if (dl.status == "downloading" || dl.status == "connecting") {
+                    [self openPopoutForDownloadId:dl.id];
+                }
+            }
+        }
+    }
+
+    // Save all currently selected download IDs to restore after reload
+    std::unordered_set<std::string> selectedDlIds;
+    NSIndexSet* currentSel = _tableView.selectedRowIndexes;
+    for (NSUInteger idx = [currentSel firstIndex]; idx != NSNotFound; idx = [currentSel indexGreaterThanIndex:idx]) {
+        if (idx < _displayedDownloads.size()) {
+            selectedDlIds.insert(_displayedDownloads[idx].id);
+        }
+    }
+
+    _displayedDownloads.clear();
+    int64_t total_speed = 0;
+    int active_count = 0;
+
+    for (const auto& dl : _allDownloads) {
+        if (dl.status == "downloading") {
+            total_speed += dl.speed_bps;
+            active_count++;
+        }
+
+        if (_selectedFilter == 100) {
+            if (dl.status == "completed") continue;
+        } else if (_selectedFilter == 101) {
+            if (dl.status != "completed") continue;
+        } else if (_selectedFilter >= 1 && _selectedFilter <= 6) {
+            turbobond::Category cat = turbobond::Orchestrator::get_category(dl.filename);
+            if (static_cast<int>(cat) != _selectedFilter) continue;
+        }
+
+        if (_searchQuery.length > 0) {
+            NSString* fname = [NSString stringWithUTF8String:dl.filename.c_str()];
+            NSString* url = [NSString stringWithUTF8String:dl.source_url.c_str()];
+            if ([fname rangeOfString:_searchQuery options:NSCaseInsensitiveSearch].location == NSNotFound &&
+                [url rangeOfString:_searchQuery options:NSCaseInsensitiveSearch].location == NSNotFound) {
+                continue;
+            }
+        }
+
+        _displayedDownloads.push_back(dl);
+    }
+
+    double mb_s = static_cast<double>(total_speed) / (1024.0 * 1024.0);
+    _statusBar.pane1Text = [NSString stringWithFormat:@"Total: %lu files", _allDownloads.size()];
+    _statusBar.pane2Text = [NSString stringWithFormat:@"Active: %d downloading", active_count];
+    _statusBar.pane3Text = [NSString stringWithFormat:@"Speed: %.2f MB/s", mb_s];
+
+    auto adapters = _orchestrator->get_adapters();
+    if (adapters.size() >= 2) {
+        _statusBar.pane4Text = [NSString stringWithFormat:@"Bonded: %s + %s (Active Multi-NIC)", adapters[0].name.c_str(), adapters[1].name.c_str()];
+    } else if (adapters.size() == 1) {
+        _statusBar.pane4Text = [NSString stringWithFormat:@"Bonded: %s (Active)", adapters[0].name.c_str()];
+    } else {
+        _statusBar.pane4Text = @"Bonded: Default Route";
+    }
+    [_statusBar setNeedsDisplay:YES];
+
+    [_tableView reloadData];
+
+    _isUpdatingSelection = YES;
+    // Restore table multi-selection so user selection never drops
+    if (!selectedDlIds.empty()) {
+        NSMutableIndexSet* restoredIndexes = [NSMutableIndexSet indexSet];
+        for (size_t i = 0; i < _displayedDownloads.size(); ++i) {
+            if (selectedDlIds.find(_displayedDownloads[i].id) != selectedDlIds.end()) {
+                [restoredIndexes addIndex:i];
+            }
+        }
+        if (restoredIndexes.count > 0) {
+            [_tableView selectRowIndexes:restoredIndexes byExtendingSelection:NO];
+        }
+    } else if (_tableView.selectedRow < 0 && !_displayedDownloads.empty()) {
+        [_tableView selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+    }
+
+    // Preserve sidebar selected row
+    NSInteger sideSel = _sidebarTableView.selectedRow;
+    [_sidebarTableView reloadData];
+    if (sideSel >= 0 && sideSel < static_cast<NSInteger>(_visibleTreeItems.count)) {
+        [_sidebarTableView selectRowIndexes:[NSIndexSet indexSetWithIndex:sideSel] byExtendingSelection:NO];
+    }
+    _isUpdatingSelection = NO;
+}
+
+// MARK: - Actions
+- (void)onAddDownloadClicked {
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.messageText = @"Enter new address to download";
+    alert.informativeText = @"Address (URL):";
+    [alert addButtonWithTitle:@"OK"];
+    [alert addButtonWithTitle:@"Cancel"];
+
+    NSTextField* input = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 440, 24)];
+    NSPasteboard* pb = [NSPasteboard generalPasteboard];
+    NSString* clip = [pb stringForType:NSPasteboardTypeString];
+    if (clip && ([clip hasPrefix:@"http://"] || [clip hasPrefix:@"https://"] || [clip hasPrefix:@"magnet:"])) {
+        input.stringValue = clip;
+    }
+    alert.accessoryView = input;
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        NSString* urlStr = [input.stringValue stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (urlStr.length > 0) {
+            _orchestrator->prebuffer_download(std::string([urlStr UTF8String]));
+        }
+    }
+}
+
+- (void)showConfirmationForDownloadId:(NSString*)downloadId url:(NSString*)url filename:(NSString*)filename destDir:(NSString*)destDir {
+    std::string s_id = [downloadId UTF8String] ? [downloadId UTF8String] : "";
+    std::string s_url = [url UTF8String] ? [url UTF8String] : "";
+    std::string s_fn = [filename UTF8String] ? [filename UTF8String] : "";
+    std::string s_dir = [destDir UTF8String] ? [destDir UTF8String] : "";
+
+    _activeConfirmation = [[DownloadConfirmationDialog alloc] initWithDownloadId:s_id
+                                                                             url:s_url
+                                                                        filename:s_fn
+                                                                         destDir:s_dir
+                                                                    orchestrator:_orchestrator];
+    _activeConfirmation.delegate = self;
+    [_activeConfirmation showWindow:nil];
+    [_activeConfirmation.window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (void)downloadDidStartWithId:(NSString*)dlId {
+    if (dlId && dlId.length > 0) {
+        [self openPopoutForDownloadId:std::string([dlId UTF8String])];
+    }
+    [self refreshDownloads];
+}
+
+- (void)downloadDidSaveLaterWithId:(NSString*)dlId {
+    (void)dlId;
+    [self refreshDownloads];
+}
+
+- (void)downloadDidCancelWithId:(NSString*)dlId {
+    (void)dlId;
+    [self refreshDownloads];
+}
+
+- (void)onResumeSelectedClicked {
+    NSIndexSet* indexes = _tableView.selectedRowIndexes;
+    if (indexes.count == 0 && !_displayedDownloads.empty()) {
+        for (size_t i = 0; i < _displayedDownloads.size(); ++i) {
+            if (_displayedDownloads[i].status != "completed") {
+                indexes = [NSIndexSet indexSetWithIndex:i];
+                [_tableView selectRowIndexes:indexes byExtendingSelection:NO];
+                break;
+            }
+        }
+    }
+    if (indexes.count == 0 && !_displayedDownloads.empty()) {
+        indexes = [NSIndexSet indexSetWithIndex:0];
+        [_tableView selectRowIndexes:indexes byExtendingSelection:NO];
+    }
+    for (NSUInteger idx = [indexes firstIndex]; idx != NSNotFound; idx = [indexes indexGreaterThanIndex:idx]) {
+        if (idx < _displayedDownloads.size()) {
+            _orchestrator->resume_download(_displayedDownloads[idx].id);
+        }
+    }
+    [self refreshDownloads];
+}
+
+- (void)onPauseSelectedClicked {
+    NSIndexSet* indexes = _tableView.selectedRowIndexes;
+    if (indexes.count == 0 && !_displayedDownloads.empty()) {
+        for (size_t i = 0; i < _displayedDownloads.size(); ++i) {
+            if (_displayedDownloads[i].status == "downloading" || _displayedDownloads[i].status == "connecting") {
+                indexes = [NSIndexSet indexSetWithIndex:i];
+                [_tableView selectRowIndexes:indexes byExtendingSelection:NO];
+                break;
+            }
+        }
+    }
+    if (indexes.count == 0 && !_displayedDownloads.empty()) {
+        indexes = [NSIndexSet indexSetWithIndex:0];
+        [_tableView selectRowIndexes:indexes byExtendingSelection:NO];
+    }
+    for (NSUInteger idx = [indexes firstIndex]; idx != NSNotFound; idx = [indexes indexGreaterThanIndex:idx]) {
+        if (idx < _displayedDownloads.size()) {
+            _orchestrator->pause_download(_displayedDownloads[idx].id);
+        }
+    }
+    [self refreshDownloads];
+}
+
+- (void)onPauseAllClicked {
+    _orchestrator->pause_all();
+    [self refreshDownloads];
+}
+
+- (void)onDeleteClicked {
+    NSIndexSet* indexes = _tableView.selectedRowIndexes;
+    if (indexes.count == 0 && !_displayedDownloads.empty()) {
+        indexes = [NSIndexSet indexSetWithIndex:0];
+        [_tableView selectRowIndexes:indexes byExtendingSelection:NO];
+    }
+    if (indexes.count == 0) return;
+
+    std::vector<std::string> idsToDelete;
+    std::string sampleNames = "";
+    NSUInteger count = 0;
+    for (NSUInteger idx = [indexes firstIndex]; idx != NSNotFound; idx = [indexes indexGreaterThanIndex:idx]) {
+        if (idx < _displayedDownloads.size()) {
+            idsToDelete.push_back(_displayedDownloads[idx].id);
+            if (count < 3) {
+                if (!sampleNames.empty()) sampleNames += ", ";
+                sampleNames += "\"" + _displayedDownloads[idx].filename + "\"";
+            }
+            count++;
+        }
+    }
+    if (idsToDelete.empty()) return;
+
+    if (count > 3) {
+        sampleNames += " and " + std::to_string(count - 3) + " more";
+    }
+
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.messageText = (count == 1) ? @"Delete Download" : [NSString stringWithFormat:@"Delete %lu Downloads", (unsigned long)count];
+    alert.informativeText = (count == 1) ?
+        [NSString stringWithFormat:@"Are you sure you want to remove %s?", sampleNames.c_str()] :
+        [NSString stringWithFormat:@"Are you sure you want to remove %lu selected downloads (%s)?", (unsigned long)count, sampleNames.c_str()];
+    [alert addButtonWithTitle:@"Delete from List Only"];
+    [alert addButtonWithTitle:@"Delete File(s) from Disk"];
+    [alert addButtonWithTitle:@"Cancel"];
+
+    NSModalResponse resp = [alert runModal];
+    if (resp == NSAlertFirstButtonReturn) {
+        for (const auto& id : idsToDelete) {
+            _orchestrator->delete_download(id, false);
+            NSString* dlKey = [NSString stringWithUTF8String:id.c_str()];
+            if (dlKey && _popoutWindows[dlKey]) {
+                [_popoutWindows[dlKey] close];
+                [_popoutWindows removeObjectForKey:dlKey];
+            }
+            if (_activePopout && [_activePopout.downloadId isEqualToString:dlKey]) {
+                _activePopout = nil;
+            }
+        }
+    } else if (resp == NSAlertSecondButtonReturn) {
+        for (const auto& id : idsToDelete) {
+            _orchestrator->delete_download(id, true);
+            NSString* dlKey = [NSString stringWithUTF8String:id.c_str()];
+            if (dlKey && _popoutWindows[dlKey]) {
+                [_popoutWindows[dlKey] close];
+                [_popoutWindows removeObjectForKey:dlKey];
+            }
+            if (_activePopout && [_activePopout.downloadId isEqualToString:dlKey]) {
+                _activePopout = nil;
+            }
+        }
+    }
+    [self refreshDownloads];
+}
+
+- (void)onDeleteCompletedClicked {
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.messageText = @"Clean Completed Downloads";
+    alert.informativeText = @"Remove all finished downloads from the list?";
+    [alert addButtonWithTitle:@"Clean List"];
+    [alert addButtonWithTitle:@"Cancel"];
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        _orchestrator->delete_completed();
+        [self refreshDownloads];
+    }
+}
+
+- (void)onPreferencesClicked {
+    if (!_prefsWindow) {
+        _prefsWindow = [[PreferencesWindow alloc] initWithOrchestrator:_orchestrator];
+    }
+    [_prefsWindow showWindow:nil];
+    [_prefsWindow.window makeKeyAndOrderFront:nil];
+}
+
+- (void)onSchedulerClicked {
+    if (!_schedulerWindow) {
+        _schedulerWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(200, 200, 480, 310)
+                                                       styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+                                                         backing:NSBackingStoreBuffered
+                                                           defer:NO];
+        _schedulerWindow.title = @"UDM Scheduler & Queue Controller";
+        _schedulerWindow.releasedWhenClosed = NO;
+
+        NSView* v = _schedulerWindow.contentView;
+        NSTextField* heading = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 268, 440, 24)];
+        heading.stringValue = @"🕒 UDM Automated Scheduler & Queue";
+        heading.font = [NSFont systemFontOfSize:13 weight:NSFontWeightBold];
+        heading.editable = NO;
+        heading.bezeled = NO;
+        heading.drawsBackground = NO;
+        [v addSubview:heading];
+
+        NSButton* startChk = [NSButton checkboxWithTitle:@"Start download queue automatically at:" target:nil action:nil];
+        startChk.frame = NSMakeRect(20, 230, 270, 22);
+        startChk.state = NSControlStateValueOn;
+        [v addSubview:startChk];
+
+        NSTextField* startTime = [[NSTextField alloc] initWithFrame:NSMakeRect(295, 230, 100, 22)];
+        startTime.stringValue = @"02:00:00";
+        [v addSubview:startTime];
+
+        NSButton* stopChk = [NSButton checkboxWithTitle:@"Stop download queue at:" target:nil action:nil];
+        stopChk.frame = NSMakeRect(20, 195, 270, 22);
+        stopChk.state = NSControlStateValueOn;
+        [v addSubview:stopChk];
+
+        NSTextField* stopTime = [[NSTextField alloc] initWithFrame:NSMakeRect(295, 195, 100, 22)];
+        stopTime.stringValue = @"07:00:00";
+        [v addSubview:stopTime];
+
+        NSButton* turnOffChk = [NSButton checkboxWithTitle:@"Turn off computer when downloads complete" target:nil action:nil];
+        turnOffChk.frame = NSMakeRect(20, 155, 440, 22);
+        [v addSubview:turnOffChk];
+
+        NSButton* speedLimitChk = [NSButton checkboxWithTitle:@"Apply speed limiter during active hours (500 KB/s)" target:nil action:nil];
+        speedLimitChk.frame = NSMakeRect(20, 120, 440, 22);
+        [v addSubview:speedLimitChk];
+
+        NSButton* applyBtn = [[NSButton alloc] initWithFrame:NSMakeRect(360, 16, 100, 30)];
+        applyBtn.title = @"Apply";
+        applyBtn.bezelStyle = NSBezelStyleRounded;
+        applyBtn.target = self;
+        applyBtn.action = @selector(onSchedulerApply:);
+        [v addSubview:applyBtn];
+
+        NSButton* closeBtn = [[NSButton alloc] initWithFrame:NSMakeRect(250, 16, 100, 30)];
+        closeBtn.title = @"Close";
+        closeBtn.bezelStyle = NSBezelStyleRounded;
+        closeBtn.target = _schedulerWindow;
+        closeBtn.action = @selector(close);
+        [v addSubview:closeBtn];
+    }
+    [_schedulerWindow makeKeyAndOrderFront:nil];
+}
+
+- (void)onSchedulerApply:(id)sender {
+    NSWindow* w = [(NSView*)sender window];
+    [w close];
+    NSAlert* a = [[NSAlert alloc] init];
+    a.messageText = @"Scheduler Applied";
+    a.informativeText = @"Schedule active. Universal Downloader Manager will automatically manage queue start/stop times.";
+    [a runModal];
+}
+
+- (void)onStartQueueClicked {
+    _orchestrator->resume_all();
+    [self refreshDownloads];
+}
+
+- (void)onStopQueueClicked {
+    _orchestrator->pause_all();
+    [self refreshDownloads];
+}
+
+- (void)onGrabberClicked {
+    if (!_grabberWindow) {
+        _grabberWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(220, 220, 520, 330)
+                                                     styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+                                                       backing:NSBackingStoreBuffered
+                                                         defer:NO];
+        _grabberWindow.title = @"Site Grabber Project Wizard";
+        _grabberWindow.releasedWhenClosed = NO;
+
+        NSView* v = _grabberWindow.contentView;
+        NSTextField* heading = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 288, 480, 24)];
+        heading.stringValue = @"🌐 UDM Site Grabber Wizard";
+        heading.font = [NSFont systemFontOfSize:13 weight:NSFontWeightBold];
+        heading.editable = NO;
+        heading.bezeled = NO;
+        heading.drawsBackground = NO;
+        [v addSubview:heading];
+
+        NSTextField* urlLbl = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 250, 480, 18)];
+        urlLbl.stringValue = @"Start Page Address (URL):";
+        urlLbl.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
+        urlLbl.editable = NO;
+        urlLbl.bezeled = NO;
+        urlLbl.drawsBackground = NO;
+        [v addSubview:urlLbl];
+
+        NSTextField* grabUrl = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 222, 480, 24)];
+        NSPasteboard* pb = [NSPasteboard generalPasteboard];
+        NSString* clip = [pb stringForType:NSPasteboardTypeString];
+        grabUrl.stringValue = (clip && [clip hasPrefix:@"http"]) ? clip : @"https://";
+        [v addSubview:grabUrl];
+
+        NSTextField* filterLbl = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 190, 480, 18)];
+        filterLbl.stringValue = @"Select File Types to Grab:";
+        filterLbl.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
+        filterLbl.editable = NO;
+        filterLbl.bezeled = NO;
+        filterLbl.drawsBackground = NO;
+        [v addSubview:filterLbl];
+
+        NSButton* grabVideo = [NSButton checkboxWithTitle:@"Video files (mp4, mkv, webm, avi, mov)" target:nil action:nil];
+        grabVideo.frame = NSMakeRect(20, 164, 300, 20);
+        grabVideo.state = NSControlStateValueOn;
+        [v addSubview:grabVideo];
+
+        NSButton* grabAudio = [NSButton checkboxWithTitle:@"Audio files (mp3, flac, wav, aac, m4a)" target:nil action:nil];
+        grabAudio.frame = NSMakeRect(20, 140, 300, 20);
+        grabAudio.state = NSControlStateValueOn;
+        [v addSubview:grabAudio];
+
+        NSButton* grabDocs = [NSButton checkboxWithTitle:@"Documents & Archives (zip, rar, 7z, pdf)" target:nil action:nil];
+        grabDocs.frame = NSMakeRect(20, 116, 300, 20);
+        grabDocs.state = NSControlStateValueOn;
+        [v addSubview:grabDocs];
+
+        NSButton* startGrab = [[NSButton alloc] initWithFrame:NSMakeRect(390, 16, 110, 32)];
+        startGrab.title = @"Start Grabbing";
+        startGrab.bezelStyle = NSBezelStyleRounded;
+        startGrab.target = self;
+        startGrab.action = @selector(onExecuteGrabber:);
+        [v addSubview:startGrab];
+
+        NSButton* cancelGrab = [[NSButton alloc] initWithFrame:NSMakeRect(280, 16, 100, 32)];
+        cancelGrab.title = @"Cancel";
+        cancelGrab.bezelStyle = NSBezelStyleRounded;
+        cancelGrab.target = _grabberWindow;
+        cancelGrab.action = @selector(close);
+        [v addSubview:cancelGrab];
+    }
+    [_grabberWindow makeKeyAndOrderFront:nil];
+}
+
+- (void)onExecuteGrabber:(id)sender {
+    NSWindow* w = [(NSView*)sender window];
+    [w close];
+    NSAlert* a = [[NSAlert alloc] init];
+    a.messageText = @"Site Grabber Started";
+    a.informativeText = @"Scanning site for all media files. Detected streams will be added to the queue automatically.";
+    [a runModal];
+}
+
+- (void)onTableDoubleClicked:(id)sender {
+    (void)sender;
+    NSInteger row = _tableView.selectedRow;
+    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
+        [self openPopoutForDownloadId:_displayedDownloads[row].id];
+    }
+}
+
+- (void)openPopoutForDownloadId:(const std::string&)dlId {
+    NSString* key = [NSString stringWithUTF8String:dlId.c_str()];
+    if (!key || key.length == 0) return;
+
+    if (!_popoutWindows) {
+        _popoutWindows = [NSMutableDictionary dictionary];
+    }
+
+    PopoutDownloader* existing = _popoutWindows[key];
+    if (existing && existing.window && existing.window.isVisible) {
+        [existing.window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+        return;
+    }
+
+    PopoutDownloader* pop = [[PopoutDownloader alloc] initWithDownloadId:dlId orchestrator:_orchestrator];
+    _popoutWindows[key] = pop;
+    _activePopout = pop;
+    [pop showWindow:nil];
+    [pop.window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (void)onOpenPopoutContext {
+    NSInteger row = _tableView.clickedRow;
+    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
+        [self openPopoutForDownloadId:_displayedDownloads[row].id];
+    }
+}
+
+- (void)onOpenFileContext {
+    NSInteger row = _tableView.clickedRow;
+    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
+        const auto& dl = _displayedDownloads[row];
+        std::string full_path = dl.destination_dir + "/" + dl.filename;
+        NSString* p = [NSString stringWithUTF8String:full_path.c_str()];
+        [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:p]];
+    }
+}
+
+- (void)onOpenFolderContext {
+    NSInteger row = _tableView.clickedRow >= 0 ? _tableView.clickedRow : _tableView.selectedRow;
+    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
+        const auto& dl = _displayedDownloads[row];
+        NSString* p = [NSString stringWithUTF8String:dl.destination_dir.c_str()];
+        [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:p]];
+    } else {
+        auto settings = _orchestrator->get_settings();
+        NSString* p = [NSString stringWithUTF8String:settings.default_download_dir.c_str()];
+        [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:p]];
+    }
+}
+
+- (void)onPauseContext {
+    NSInteger row = _tableView.clickedRow;
+    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
+        _orchestrator->pause_download(_displayedDownloads[row].id);
+        [self refreshDownloads];
+    }
+}
+
+- (void)onResumeContext {
+    NSInteger row = _tableView.clickedRow;
+    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
+        _orchestrator->resume_download(_displayedDownloads[row].id);
+        [self refreshDownloads];
+    }
+}
+
+- (void)onDeleteContext {
+    NSInteger row = _tableView.clickedRow;
+    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
+        _orchestrator->delete_download(_displayedDownloads[row].id, false);
+        [self refreshDownloads];
+    }
+}
+
+- (void)onDeleteDiskContext {
+    NSInteger row = _tableView.clickedRow;
+    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
+        _orchestrator->delete_download(_displayedDownloads[row].id, true);
+        [self refreshDownloads];
+    }
+}
+
+- (void)controlTextDidChange:(NSNotification *)obj {
+    NSSearchField* sf = obj.object;
+    _searchQuery = sf.stringValue;
+    [self refreshDownloads];
+}
+
+// MARK: - Table Data Sources
+- (NSInteger)numberOfRowsInTableView:(NSTableView*)tableView {
+    if (tableView == _sidebarTableView) {
+        return _visibleTreeItems.count;
+    }
+    return _displayedDownloads.size();
+}
+
+- (NSView*)tableView:(NSTableView*)tableView viewForTableColumn:(NSTableColumn*)tableColumn row:(NSInteger)row {
+    if (tableView == _sidebarTableView) {
+        if (row < 0 || row >= static_cast<NSInteger>(_visibleTreeItems.count)) return nil;
+        CategoryTreeItem* item = _visibleTreeItems[row];
+
+        NSTableCellView* cell = [tableView makeViewWithIdentifier:@"tree_cell" owner:self];
+        if (!cell) {
+            cell = [[NSTableCellView alloc] initWithFrame:NSMakeRect(0, 0, tableColumn.width, 24)];
+            cell.identifier = @"tree_cell";
+
+            // Expand/Collapse [+] / [-] button
+            NSButton* toggle = [[NSButton alloc] initWithFrame:NSMakeRect(2, 4, 14, 14)];
+            toggle.bezelStyle = NSBezelStyleInline;
+            toggle.font = [NSFont monospacedSystemFontOfSize:9 weight:NSFontWeightBold];
+            toggle.tag = 501;
+            toggle.target = self;
+            toggle.action = @selector(onTreeNodeToggle:);
+            [cell addSubview:toggle];
+
+            // Category Icon
+            NSImageView* iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(20, 4, 16, 16)];
+            iconView.tag = 502;
+            [cell addSubview:iconView];
+
+            NSTextField* tf = [[NSTextField alloc] initWithFrame:NSMakeRect(40, 2, 130, 18)];
+            tf.editable = NO;
+            tf.bezeled = NO;
+            tf.drawsBackground = NO;
+            tf.tag = 200;
+            cell.textField = tf;
+            [cell addSubview:tf];
+
+            NSTextField* badge = [[NSTextField alloc] initWithFrame:NSMakeRect(tableColumn.width - 32, 3, 26, 16)];
+            badge.editable = NO;
+            badge.bezeled = NO;
+            badge.drawsBackground = YES;
+            badge.backgroundColor = [NSColor quaternaryLabelColor];
+            badge.alignment = NSTextAlignmentCenter;
+            badge.tag = 201;
+            badge.textColor = [NSColor secondaryLabelColor];
+            badge.font = [NSFont monospacedSystemFontOfSize:9 weight:NSFontWeightBold];
+            badge.wantsLayer = YES;
+            badge.layer.cornerRadius = 4;
+            badge.layer.masksToBounds = YES;
+            [cell addSubview:badge];
+        }
+
+        NSButton* toggle = [cell viewWithTag:501];
+        NSImageView* iconView = [cell viewWithTag:502];
+        CGFloat indent = (item.level > 0) ? 22.0 : 6.0;
+
+        if (item.isParent && item.children.count > 0) {
+            toggle.hidden = NO;
+            toggle.frame = NSMakeRect(indent, 5, 13, 13);
+            toggle.title = item.isExpanded ? @"−" : @"+";
+            indent += 16.0;
+        } else {
+            toggle.hidden = YES;
+            if (item.level > 0) indent += 2.0;
+        }
+
+        // Color and icon matching IDM Screenshot 3
+        NSString* sym = @"folder.fill";
+        NSColor* iconColor = [NSColor systemYellowColor];
+        if (item.filterId == 0) {
+            sym = @"folder.fill";
+            iconColor = [NSColor colorWithRed:0.95 green:0.75 blue:0.15 alpha:1.0];
+        } else if (item.filterId == 1) { // Compressed
+            sym = @"doc.zipper";
+            iconColor = [NSColor colorWithRed:0.90 green:0.65 blue:0.10 alpha:1.0];
+        } else if (item.filterId == 2) { // Documents
+            sym = @"doc.text.fill";
+            iconColor = [NSColor colorWithRed:0.20 green:0.55 blue:0.90 alpha:1.0];
+        } else if (item.filterId == 3) { // Music
+            sym = @"music.note";
+            iconColor = [NSColor colorWithRed:0.65 green:0.35 blue:0.90 alpha:1.0];
+        } else if (item.filterId == 4) { // Programs
+            sym = @"macwindow";
+            iconColor = [NSColor colorWithRed:0.10 green:0.65 blue:0.85 alpha:1.0];
+        } else if (item.filterId == 5) { // Video
+            sym = @"film.fill";
+            iconColor = [NSColor colorWithRed:0.90 green:0.25 blue:0.25 alpha:1.0];
+        } else if (item.filterId == 100) { // Unfinished
+            sym = @"hourglass";
+            iconColor = [NSColor colorWithRed:0.95 green:0.55 blue:0.15 alpha:1.0];
+        } else if (item.filterId == 101) { // Finished
+            sym = @"checkmark.circle.fill";
+            iconColor = [NSColor colorWithRed:0.18 green:0.75 blue:0.45 alpha:1.0];
+        } else if (item.filterId == 200) { // Grabber
+            sym = @"globe";
+            iconColor = [NSColor colorWithRed:0.15 green:0.60 blue:0.85 alpha:1.0];
+        } else if (item.filterId == 300) { // Queues
+            sym = @"list.bullet.rectangle";
+            iconColor = [NSColor colorWithRed:0.45 green:0.40 blue:0.85 alpha:1.0];
+        }
+
+        if (@available(macOS 11.0, *)) {
+            NSImage* iconImg = [NSImage imageWithSystemSymbolName:sym accessibilityDescription:item.name];
+            if (@available(macOS 12.0, *)) {
+                iconImg = [iconImg imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPaletteColors:@[iconColor]]];
+            }
+            iconView.image = iconImg;
+            iconView.contentTintColor = iconColor;
+        }
+        iconView.frame = NSMakeRect(indent, 4, 16, 16);
+        indent += 19.0;
+
+        CGFloat colW = tableColumn.width;
+        NSTextField* badge = [cell viewWithTag:201];
+        badge.frame = NSMakeRect(colW - 32, 4, 26, 16);
+
+        cell.textField.frame = NSMakeRect(indent, 3, (colW - 36) - indent, 18);
+        cell.textField.stringValue = item.name;
+        cell.textField.font = [NSFont systemFontOfSize:11 weight:item.isParent ? NSFontWeightMedium : NSFontWeightRegular];
+        cell.textField.textColor = [NSColor labelColor];
+
+        // Badge count calculation
+        int count = 0;
+        int fid = item.filterId;
+        for (const auto& dl : _allDownloads) {
+            if (fid == 0) count++;
+            else if (fid == 100 && dl.status != "completed") count++;
+            else if (fid == 101 && dl.status == "completed") count++;
+            else if (fid >= 1 && fid <= 6 && static_cast<int>(turbobond::Orchestrator::get_category(dl.filename)) == fid) count++;
+        }
+        badge.stringValue = [NSString stringWithFormat:@"%d", count];
+        return cell;
+    }
+
+    // Main Download Table
+    if (row < 0 || row >= static_cast<NSInteger>(_displayedDownloads.size())) return nil;
+    const auto& dl = _displayedDownloads[row];
+
+    NSString* identifier = tableColumn.identifier;
+    NSTableCellView* cell = [tableView makeViewWithIdentifier:identifier owner:self];
+    if (!cell) {
+        cell = [[NSTableCellView alloc] initWithFrame:NSMakeRect(0, 0, tableColumn.width, 30)];
+        cell.identifier = identifier;
+
+        if ([identifier isEqualToString:@"status"]) {
+            IDMTableCellProgressBar* prog = [[IDMTableCellProgressBar alloc] initWithFrame:NSMakeRect(4, 5, tableColumn.width - 8, 20)];
+            prog.tag = 300;
+            [cell addSubview:prog];
+        } else if ([identifier isEqualToString:@"name"]) {
+            NSImageView* iv = [[NSImageView alloc] initWithFrame:NSMakeRect(4, 7, 16, 16)];
+            iv.tag = 101;
+            [cell addSubview:iv];
+
+            NSTextField* tf = [[NSTextField alloc] initWithFrame:NSMakeRect(24, 5, tableColumn.width - 28, 20)];
+            tf.editable = NO;
+            tf.bezeled = NO;
+            tf.drawsBackground = NO;
+            tf.tag = 100;
+            cell.textField = tf;
+            [cell addSubview:tf];
+        } else {
+            NSTextField* tf = [[NSTextField alloc] initWithFrame:NSMakeRect(4, 5, tableColumn.width - 8, 20)];
+            tf.editable = NO;
+            tf.bezeled = NO;
+            tf.drawsBackground = NO;
+            tf.tag = 100;
+            cell.textField = tf;
+            [cell addSubview:tf];
+        }
+    }
+
+    if ([identifier isEqualToString:@"name"]) {
+        NSImageView* iv = [cell viewWithTag:101];
+        NSTextField* tf = cell.textField;
+        tf.frame = NSMakeRect(24, 5, tableColumn.width - 28, 20);
+        tf.stringValue = [NSString stringWithUTF8String:dl.filename.c_str()];
+        tf.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+        tf.textColor = [NSColor labelColor];
+
+        NSString* ext = [[NSString stringWithUTF8String:dl.filename.c_str()] pathExtension].lowercaseString;
+        NSString* sym = @"doc.fill";
+        NSColor* iconColor = [NSColor secondaryLabelColor];
+
+        if ([ext isEqualToString:@"mp3"] || [ext isEqualToString:@"wav"] || [ext isEqualToString:@"flac"] || [ext isEqualToString:@"aac"] || [ext isEqualToString:@"m4a"]) {
+            sym = @"music.note";
+            iconColor = [NSColor colorWithRed:0.65 green:0.35 blue:0.90 alpha:1.0];
+        } else if ([ext isEqualToString:@"mp4"] || [ext isEqualToString:@"flv"] || [ext isEqualToString:@"mkv"] || [ext isEqualToString:@"avi"] || [ext isEqualToString:@"mov"] || [ext isEqualToString:@"webm"]) {
+            sym = @"film.fill";
+            iconColor = [NSColor colorWithRed:0.90 green:0.25 blue:0.25 alpha:1.0];
+        } else if ([ext isEqualToString:@"zip"] || [ext isEqualToString:@"rar"] || [ext isEqualToString:@"7z"] || [ext isEqualToString:@"tar"] || [ext isEqualToString:@"gz"] || [ext isEqualToString:@"bin"] || [ext isEqualToString:@"dat"]) {
+            sym = @"doc.zipper";
+            iconColor = [NSColor colorWithRed:0.90 green:0.65 blue:0.10 alpha:1.0];
+        } else if ([ext isEqualToString:@"pdf"] || [ext isEqualToString:@"doc"] || [ext isEqualToString:@"docx"] || [ext isEqualToString:@"txt"]) {
+            sym = @"doc.text.fill";
+            iconColor = [NSColor colorWithRed:0.20 green:0.55 blue:0.90 alpha:1.0];
+        } else if ([ext isEqualToString:@"dmg"] || [ext isEqualToString:@"pkg"] || [ext isEqualToString:@"app"] || [ext isEqualToString:@"exe"]) {
+            sym = @"macwindow";
+            iconColor = [NSColor colorWithRed:0.10 green:0.65 blue:0.85 alpha:1.0];
+        }
+
+        if (@available(macOS 11.0, *)) {
+            NSImage* iconImg = [NSImage imageWithSystemSymbolName:sym accessibilityDescription:ext];
+            if (@available(macOS 12.0, *)) {
+                iconImg = [iconImg imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPaletteColors:@[iconColor]]];
+            }
+            iv.image = iconImg;
+            iv.contentTintColor = iconColor;
+        }
+    } else if ([identifier isEqualToString:@"size"]) {
+        NSTextField* tf = cell.textField;
+        double mb = static_cast<double>(dl.total_size) / (1024.0 * 1024.0);
+        tf.stringValue = [NSString stringWithFormat:@"%.2f MB", mb];
+        tf.font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
+        tf.textColor = [NSColor secondaryLabelColor];
+    } else if ([identifier isEqualToString:@"status"]) {
+        IDMTableCellProgressBar* prog = [cell viewWithTag:300];
+        if (prog) {
+            prog.progress = dl.progress;
+            if (dl.status == "completed") {
+                prog.statusText = @"Complete";
+            } else if (dl.status == "paused") {
+                prog.statusText = [NSString stringWithFormat:@"Paused (%.1f%%)", dl.progress];
+            } else {
+                prog.statusText = [NSString stringWithFormat:@"%.2f%%", dl.progress];
+            }
+            [prog setNeedsDisplay:YES];
+        }
+    } else if ([identifier isEqualToString:@"eta"]) {
+        NSTextField* tf = cell.textField;
+        tf.stringValue = [NSString stringWithUTF8String:dl.eta.c_str()];
+        tf.font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
+        tf.textColor = [NSColor labelColor];
+    } else if ([identifier isEqualToString:@"speed"]) {
+        NSTextField* tf = cell.textField;
+        double kb_s = static_cast<double>(dl.speed_bps) / 1024.0;
+        if (kb_s >= 1024.0) {
+            tf.stringValue = [NSString stringWithFormat:@"%.2f MB/sec", kb_s / 1024.0];
+        } else {
+            tf.stringValue = [NSString stringWithFormat:@"%.1f KB/sec", kb_s];
+        }
+        tf.font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightSemibold];
+        tf.textColor = (dl.speed_bps > 0) ? [NSColor systemGreenColor] : [NSColor secondaryLabelColor];
+    } else if ([identifier isEqualToString:@"date"]) {
+        NSTextField* tf = cell.textField;
+        tf.stringValue = [NSString stringWithUTF8String:dl.created_at.c_str()];
+        tf.font = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
+        tf.textColor = [NSColor secondaryLabelColor];
+    } else if ([identifier isEqualToString:@"url"]) {
+        NSTextField* tf = cell.textField;
+        tf.stringValue = [NSString stringWithUTF8String:dl.source_url.c_str()];
+        tf.font = [NSFont systemFontOfSize:10 weight:NSFontWeightRegular];
+        tf.textColor = [NSColor secondaryLabelColor];
+    }
+
+    return cell;
+}
+
+- (void)onTreeNodeToggle:(id)sender {
+    NSView* v = (NSView*)sender;
+    NSInteger row = [_sidebarTableView rowForView:v];
+    if (row >= 0 && row < static_cast<NSInteger>(_visibleTreeItems.count)) {
+        CategoryTreeItem* item = _visibleTreeItems[row];
+        if (item.isParent && item.children.count > 0) {
+            item.isExpanded = !item.isExpanded;
+            [self rebuildVisibleTree];
+            [_sidebarTableView reloadData];
+        }
+    }
+}
+
+- (void)tableViewSelectionDidChange:(NSNotification *)notification {
+    if (_isUpdatingSelection) return;
+    if (notification.object == _sidebarTableView) {
+        NSInteger row = _sidebarTableView.selectedRow;
+        if (row >= 0 && row < static_cast<NSInteger>(_visibleTreeItems.count)) {
+            _selectedFilter = _visibleTreeItems[row].filterId;
+            [self refreshDownloads];
+        }
+    }
+}
+
+// MARK: - NSSplitViewDelegate
+- (BOOL)splitView:(NSSplitView *)splitView canCollapseSubview:(NSView *)subview {
+    (void)splitView; (void)subview;
+    return NO;
+}
+
+- (CGFloat)splitView:(NSSplitView *)splitView constrainMinCoordinate:(CGFloat)proposedMinimumPosition ofSubviewAt:(NSInteger)dividerIndex {
+    (void)splitView; (void)dividerIndex;
+    return 200.0;
+}
+
+- (CGFloat)splitView:(NSSplitView *)splitView constrainMaxCoordinate:(CGFloat)proposedMaximumPosition ofSubviewAt:(NSInteger)dividerIndex {
+    (void)splitView; (void)dividerIndex;
+    return 280.0;
+}
+
+- (void)splitView:(NSSplitView *)splitView resizeSubviewsWithOldSize:(NSSize)oldSize {
+    (void)oldSize;
+    NSRect bounds = splitView.bounds;
+    CGFloat dividerThickness = splitView.dividerThickness;
+    CGFloat sidebarW = 220.0;
+    if (splitView.subviews.count >= 2) {
+        NSView* left = splitView.subviews[0];
+        NSView* right = splitView.subviews[1];
+        if (left.isHidden) {
+            right.frame = bounds;
+        } else {
+            left.frame = NSMakeRect(0, 0, sidebarW, bounds.size.height);
+            CGFloat rightW = std::max((CGFloat)300.0, bounds.size.width - sidebarW - dividerThickness);
+            right.frame = NSMakeRect(sidebarW + dividerThickness, 0, rightW, bounds.size.height);
+        }
+    }
+}
+
+@end

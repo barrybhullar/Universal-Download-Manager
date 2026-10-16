@@ -1,0 +1,504 @@
+#include "Orchestrator.hpp"
+#include <pwd.h>
+#include <unistd.h>
+#include <random>
+#include <sstream>
+#include <iomanip>
+#include <iostream>
+#include <filesystem>
+#include <algorithm>
+
+namespace turbobond {
+
+static std::string generate_id() {
+    std::random_device rd;
+    std::mt19937_64 gen(rd());
+    std::uniform_int_distribution<uint64_t> dis;
+
+    std::stringstream ss;
+    ss << std::hex << std::setfill('0');
+    ss << std::setw(8) << (dis(gen) & 0xFFFFFFFF) << "-"
+       << std::setw(4) << (dis(gen) & 0xFFFF) << "-"
+       << std::setw(4) << ((dis(gen) & 0x0FFF) | 0x4000) << "-"
+       << std::setw(4) << ((dis(gen) & 0x3FFF) | 0x8000) << "-"
+       << std::setw(12) << (dis(gen) & 0xFFFFFFFFFFFF);
+    return ss.str();
+}
+
+Orchestrator::Orchestrator(const std::string& db_path) {
+    db_ = std::make_shared<Database>(db_path);
+}
+
+Orchestrator::~Orchestrator() {
+    pause_all();
+}
+
+bool Orchestrator::init() {
+    if (!db_->init()) {
+        return false;
+    }
+
+    adapters_ = NetworkManager::get_active_adapters();
+    std::cout << "[TURBOBOND] Active adapters: " << adapters_.size() << std::endl;
+    for (const auto& a : adapters_) {
+        std::cout << "  - " << a.name << " (" << a.type << ") IP: " << a.ip << std::endl;
+    }
+
+    // Recover incomplete downloads from database
+    auto saved = db_->get_all_downloads();
+    for (const auto& dl : saved) {
+        if (dl.status == "downloading" || dl.status == "queued") {
+            db_->update_progress(dl.id, dl.downloaded_size, dl.total_size, dl.progress, 0, "paused");
+        }
+    }
+
+    // Ensure category subfolders exist in default download dir
+    AppSettings settings = db_->get_settings();
+    ensure_category_folders(settings.default_download_dir);
+
+    return true;
+}
+
+void Orchestrator::ensure_category_folders(const std::string& base_dir) {
+    if (base_dir.empty()) return;
+    std::vector<std::string> subfolders = {
+        "Audio",
+        "Video",
+        "Compressed",
+        "Documents",
+        "Programs",
+        "General"
+    };
+    for (const auto& sub : subfolders) {
+        std::error_code ec;
+        std::filesystem::create_directories(base_dir + "/" + sub, ec);
+    }
+}
+
+Category Orchestrator::get_category(const std::string& filename) {
+    std::string lower = filename;
+    for (auto& c : lower) c = std::tolower(c);
+
+    // Video extension or title keywords
+    if (lower.ends_with(".mp4") || lower.ends_with(".mkv") || lower.ends_with(".mov") ||
+        lower.ends_with(".avi") || lower.ends_with(".webm") || lower.ends_with(".flv") ||
+        lower.ends_with(".wmv") || lower.ends_with(".m4v") || lower.ends_with(".3gp") ||
+        lower.ends_with(".ts") || lower.ends_with(".mpg") || lower.ends_with(".mpeg") ||
+        lower.ends_with(".vob") || lower.find("youtube_video") != std::string::npos ||
+        lower.find("video_") != std::string::npos) {
+        return Category::Video;
+    }
+
+    // Audio / Music
+    if (lower.ends_with(".mp3") || lower.ends_with(".flac") || lower.ends_with(".wav") ||
+        lower.ends_with(".aac") || lower.ends_with(".m4a") || lower.ends_with(".ogg") ||
+        lower.ends_with(".opus") || lower.ends_with(".wma") || lower.ends_with(".alac") ||
+        lower.ends_with(".aiff") || lower.ends_with(".mid") || lower.ends_with(".midi") ||
+        lower.ends_with(".m4b") || lower.find("youtube_audio") != std::string::npos ||
+        lower.find("audio_") != std::string::npos) {
+        return Category::Music;
+    }
+
+    // Compressed
+    if (lower.ends_with(".zip") || lower.ends_with(".rar") || lower.ends_with(".7z") ||
+        lower.ends_with(".tar") || lower.ends_with(".gz") || lower.ends_with(".bz2") ||
+        lower.ends_with(".xz") || lower.ends_with(".tgz") || lower.ends_with(".iso") ||
+        lower.ends_with(".zst") || lower.ends_with(".cab")) {
+        return Category::Compressed;
+    }
+
+    // Documents
+    if (lower.ends_with(".pdf") || lower.ends_with(".docx") || lower.ends_with(".doc") ||
+        lower.ends_with(".txt") || lower.ends_with(".xlsx") || lower.ends_with(".xls") ||
+        lower.ends_with(".pptx") || lower.ends_with(".ppt") || lower.ends_with(".csv") ||
+        lower.ends_with(".epub") || lower.ends_with(".rtf") || lower.ends_with(".odt") ||
+        lower.ends_with(".json") || lower.ends_with(".xml") || lower.ends_with(".md") ||
+        lower.ends_with(".pages") || lower.ends_with(".numbers") || lower.ends_with(".key")) {
+        return Category::Documents;
+    }
+
+    // Programs / Installers
+    if (lower.ends_with(".dmg") || lower.ends_with(".pkg") || lower.ends_with(".exe") ||
+        lower.ends_with(".app") || lower.ends_with(".msi") || lower.ends_with(".bin") ||
+        lower.ends_with(".apk") || lower.ends_with(".deb") || lower.ends_with(".rpm") ||
+        lower.ends_with(".jar")) {
+        return Category::Programs;
+    }
+
+    return Category::Other;
+}
+
+std::string Orchestrator::category_to_string(Category cat) {
+    switch (cat) {
+        case Category::All: return "All Downloads";
+        case Category::Compressed: return "Compressed";
+        case Category::Documents: return "Documents";
+        case Category::Music: return "Audio";
+        case Category::Programs: return "Programs";
+        case Category::Video: return "Video";
+        default: return "General";
+    }
+}
+
+std::string Orchestrator::suggest_subfolder_for_file(const std::string& filename, const std::string& base_dir) {
+    Category cat = get_category(filename);
+    std::string sub = category_to_string(cat);
+    std::string target = base_dir + "/" + sub;
+    std::error_code ec;
+    std::filesystem::create_directories(target, ec);
+    return target;
+}
+
+std::string Orchestrator::clean_filename_from_url(const std::string& url) {
+    std::string lower_url = url;
+    for (auto& c : lower_url) c = std::tolower(c);
+
+    // 1. Check for filename / file / title in query parameters
+    auto extract_query_param = [](const std::string& u, const std::string& key) -> std::string {
+        size_t p = u.find(key + "=");
+        if (p == std::string::npos) return "";
+        size_t start = p + key.length() + 1;
+        size_t end = u.find('&', start);
+        std::string val = u.substr(start, (end == std::string::npos) ? std::string::npos : (end - start));
+        // Percent decode
+        std::string out;
+        for (size_t i = 0; i < val.length(); ++i) {
+            if (val[i] == '%' && i + 2 < val.length()) {
+                int hex_val = 0;
+                std::istringstream hex_stream(val.substr(i + 1, 2));
+                if (hex_stream >> std::hex >> hex_val) {
+                    out += static_cast<char>(hex_val);
+                    i += 2;
+                    continue;
+                }
+            } else if (val[i] == '+') {
+                out += ' ';
+                continue;
+            }
+            out += val[i];
+        }
+        return out;
+    };
+
+    std::string param_fn = extract_query_param(url, "filename");
+    if (param_fn.empty()) param_fn = extract_query_param(url, "file");
+    if (param_fn.empty()) param_fn = extract_query_param(url, "title");
+    if (!param_fn.empty()) {
+        if (param_fn.find('.') != std::string::npos) {
+            return param_fn;
+        }
+        if (lower_url.find("mime=audio") != std::string::npos || lower_url.find("mime%2faudio") != std::string::npos) {
+            return param_fn + ".m4a";
+        }
+        return param_fn + ".mp4";
+    }
+
+    // 2. Check path portion
+    std::string clean = url;
+    size_t qpos = clean.find('?');
+    if (qpos != std::string::npos) {
+        clean = clean.substr(0, qpos);
+    }
+    size_t spos = clean.rfind('/');
+    if (spos != std::string::npos && spos + 1 < clean.length()) {
+        std::string name = clean.substr(spos + 1);
+        if (!name.empty() && name.find('.') != std::string::npos) {
+            return name;
+        }
+    }
+
+    // 3. YouTube / Streaming video detection
+    auto ts = std::to_string(std::chrono::system_clock::now().time_since_epoch().count() % 1000000);
+    if (lower_url.find("googlevideo") != std::string::npos || lower_url.find("youtube.com") != std::string::npos || lower_url.find("videoplayback") != std::string::npos) {
+        if (lower_url.find("mime=audio") != std::string::npos || lower_url.find("mime%2faudio") != std::string::npos) {
+            return "YouTube_Audio_" + ts + ".m4a";
+        }
+        if (lower_url.find("webm") != std::string::npos) {
+            return "YouTube_Video_" + ts + ".webm";
+        }
+        return "YouTube_Video_" + ts + ".mp4";
+    }
+
+    if (lower_url.find("mime=video") != std::string::npos || lower_url.find("mime%2fvideo") != std::string::npos) {
+        return "Video_" + ts + ".mp4";
+    }
+    if (lower_url.find("mime=audio") != std::string::npos || lower_url.find("mime%2faudio") != std::string::npos) {
+        return "Audio_" + ts + ".mp3";
+    }
+
+    return "download_" + ts + ".bin";
+}
+
+std::string Orchestrator::add_download(const std::string& url, const std::string& filename, const std::string& dest_dir, int64_t total_size) {
+    return prebuffer_download(url, filename, dest_dir, total_size);
+}
+
+std::string Orchestrator::prebuffer_download(const std::string& url, const std::string& filename, const std::string& dest_dir, int64_t total_size) {
+    std::lock_guard<std::mutex> lock(mutex_);
+
+    // 10-Second Deduplication
+    auto now = std::chrono::steady_clock::now();
+    auto it = recent_urls_.find(url);
+    if (it != recent_urls_.end()) {
+        auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - it->second).count();
+        if (elapsed < 10) {
+            for (const auto& [tid, task] : tasks_) {
+                if (task->get_record().source_url == url) {
+                    return tid;
+                }
+            }
+        }
+    }
+    recent_urls_[url] = now;
+
+    AppSettings settings = db_->get_settings();
+    std::string final_name = filename.empty() ? clean_filename_from_url(url) : filename;
+    if (final_name.find('.') == std::string::npos) {
+        std::string lower_u = url;
+        for (auto& c : lower_u) c = std::tolower(c);
+        if (lower_u.find("mime=audio") != std::string::npos || lower_u.find("mime%2faudio") != std::string::npos) {
+            final_name += ".m4a";
+        } else if (lower_u.find("googlevideo") != std::string::npos || lower_u.find("youtube.com") != std::string::npos || lower_u.find("videoplayback") != std::string::npos || lower_u.find("mime=video") != std::string::npos) {
+            final_name += ".mp4";
+        }
+    }
+    std::string base_dir = (dest_dir.empty() || dest_dir == settings.default_download_dir) ? settings.default_download_dir : dest_dir;
+
+    std::string final_dir = base_dir;
+    if (settings.auto_suggest_folder || dest_dir.empty()) {
+        final_dir = suggest_subfolder_for_file(final_name, base_dir);
+    }
+
+    DownloadRecord record;
+    record.id = generate_id();
+    record.source_url = url;
+    record.filename = final_name;
+    record.destination_dir = final_dir;
+    record.total_size = total_size;
+    record.status = "downloading";
+
+    auto t = std::time(nullptr);
+    auto tm = *std::localtime(&t);
+    std::ostringstream oss;
+    oss << std::put_time(&tm, "%Y-%m-%d %H:%M:%S");
+    record.created_at = oss.str();
+
+    // Start background download task IMMEDIATELY so pre-buffering happens right away!
+    auto task = std::make_shared<DownloadTask>(record, db_, adapters_);
+    tasks_[record.id] = task;
+
+    task->start([this](const DownloadRecord& rec, const std::vector<StreamSegment>& segs) {
+        if (global_callback_) {
+            global_callback_(rec, segs);
+        }
+    });
+
+    std::cout << "[UDM] Pre-buffering background download: " << record.filename << " (" << total_size << " bytes) -> " << record.destination_dir << std::endl;
+
+    if (new_download_request_cb_) {
+        new_download_request_cb_(record.id, record.source_url, record.filename, record.destination_dir);
+    }
+
+    return record.id;
+}
+
+void Orchestrator::commit_download(const std::string& id, const std::string& filename, const std::string& dest_dir) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = tasks_.find(id);
+    if (it != tasks_.end()) {
+        auto& task = it->second;
+        auto rec = task->get_record();
+        if (!filename.empty()) rec.filename = filename;
+        if (!dest_dir.empty()) rec.destination_dir = dest_dir;
+        task->update_destination(rec.filename, rec.destination_dir);
+        rec.status = "downloading";
+        db_->save_download(rec);
+    }
+}
+
+void Orchestrator::download_later(const std::string& id, const std::string& filename, const std::string& dest_dir) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = tasks_.find(id);
+    if (it != tasks_.end()) {
+        auto& task = it->second;
+        task->pause();
+        auto rec = task->get_record();
+        if (!filename.empty()) rec.filename = filename;
+        if (!dest_dir.empty()) rec.destination_dir = dest_dir;
+        task->update_destination(rec.filename, rec.destination_dir);
+        rec.status = "paused";
+        rec.speed_bps = 0;
+        int64_t dl = task->get_downloaded_size();
+        int64_t tot = task->get_total_size();
+        if (tot > 0) rec.total_size = tot;
+        rec.downloaded_size = dl;
+        rec.progress = (rec.total_size > 0) ? ((double)dl / rec.total_size * 100.0) : 0.0;
+        db_->save_download(rec);
+        db_->update_progress(rec.id, rec.downloaded_size, rec.total_size, rec.progress, 0, "paused");
+    }
+}
+
+void Orchestrator::discard_download(const std::string& id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = tasks_.find(id);
+    if (it != tasks_.end()) {
+        it->second->cancel();
+        std::string full_path = it->second->get_record().destination_dir + "/" + it->second->get_record().filename;
+        tasks_.erase(it);
+        try {
+            std::error_code ec;
+            std::filesystem::remove(full_path, ec);
+        } catch (...) {}
+    }
+    db_->delete_download(id, true);
+}
+
+std::shared_ptr<DownloadTask> Orchestrator::get_task(const std::string& id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = tasks_.find(id);
+    if (it != tasks_.end()) {
+        return it->second;
+    }
+    return nullptr;
+}
+
+void Orchestrator::pause_download(const std::string& id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = tasks_.find(id);
+    if (it != tasks_.end()) {
+        it->second->pause();
+    } else {
+        auto dls = db_->get_all_downloads();
+        for (const auto& d : dls) {
+            if (d.id == id) {
+                db_->update_progress(id, d.downloaded_size, d.total_size, d.progress, 0, "paused");
+                break;
+            }
+        }
+    }
+}
+
+void Orchestrator::resume_download(const std::string& id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = tasks_.find(id);
+    if (it == tasks_.end()) {
+        auto dls = db_->get_all_downloads();
+        for (const auto& d : dls) {
+            if (d.id == id) {
+                auto task = std::make_shared<DownloadTask>(d, db_, adapters_);
+                tasks_[id] = task;
+                it = tasks_.find(id);
+                break;
+            }
+        }
+    }
+    if (it != tasks_.end()) {
+        it->second->start([this](const DownloadRecord& rec, const std::vector<StreamSegment>& segs) {
+            if (global_callback_) {
+                global_callback_(rec, segs);
+            }
+        });
+    }
+}
+
+void Orchestrator::pause_all() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto& [id, task] : tasks_) {
+        task->pause();
+    }
+    auto dls = db_->get_all_downloads();
+    for (const auto& d : dls) {
+        if (d.status == "downloading" || d.status == "connecting") {
+            db_->update_progress(d.id, d.downloaded_size, d.total_size, d.progress, 0, "paused");
+        }
+    }
+}
+
+void Orchestrator::resume_all() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto dls = db_->get_all_downloads();
+    for (const auto& d : dls) {
+        if (d.status != "completed") {
+            auto it = tasks_.find(d.id);
+            if (it == tasks_.end()) {
+                auto task = std::make_shared<DownloadTask>(d, db_, adapters_);
+                tasks_[d.id] = task;
+                it = tasks_.find(d.id);
+            }
+            if (it != tasks_.end()) {
+                it->second->start([this](const DownloadRecord& rec, const std::vector<StreamSegment>& segs) {
+                    if (global_callback_) {
+                        global_callback_(rec, segs);
+                    }
+                });
+            }
+        }
+    }
+}
+
+bool Orchestrator::delete_download(const std::string& id, bool delete_file) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = tasks_.find(id);
+    if (it != tasks_.end()) {
+        it->second->cancel();
+        tasks_.erase(it);
+    }
+    return db_->delete_download(id, delete_file);
+}
+
+void Orchestrator::delete_completed() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto list = db_->get_all_downloads();
+    for (const auto& dl : list) {
+        if (dl.status == "completed") {
+            auto it = tasks_.find(dl.id);
+            if (it != tasks_.end()) {
+                it->second->cancel();
+                tasks_.erase(it);
+            }
+            db_->delete_download(dl.id, false);
+        }
+    }
+}
+
+bool Orchestrator::move_download(const std::string& id, const std::string& new_dir) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return db_->update_destination(id, new_dir);
+}
+
+std::vector<DownloadRecord> Orchestrator::get_all_downloads() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto list = db_->get_all_downloads();
+    for (auto& r : list) {
+        auto it = tasks_.find(r.id);
+        if (it != tasks_.end()) {
+            auto live = it->second->get_record();
+            r.progress = live.progress;
+            r.downloaded_size = live.downloaded_size;
+            r.speed_bps = live.speed_bps;
+            r.status = live.status;
+            r.eta = live.eta;
+        }
+    }
+    return list;
+}
+
+std::vector<StreamSegment> Orchestrator::get_task_segments(const std::string& id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = tasks_.find(id);
+    if (it != tasks_.end()) {
+        return it->second->get_segments();
+    }
+    return {};
+}
+
+AppSettings Orchestrator::get_settings() {
+    return db_->get_settings();
+}
+
+void Orchestrator::save_settings(const AppSettings& settings) {
+    db_->save_settings(settings);
+    ensure_category_folders(settings.default_download_dir);
+}
+
+} // namespace turbobond
