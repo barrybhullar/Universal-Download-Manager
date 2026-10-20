@@ -36,16 +36,34 @@ std::vector<NetworkAdapter> NetworkManager::get_active_adapters() {
         }
 
         std::string name(ifa->ifa_name);
-        std::string type = "other";
-        if (name == "en0") {
-            type = "wifi";
-        } else if (name.rfind("en", 0) == 0) {
-            type = "ethernet";
+        // Rule 5: Only bind to physical interfaces (en0, en1, en7, etc.)
+        // Strictly filter out virtual/tunnel interfaces (lo*, utun*, awdl*, llw*, bridge*, ap*)
+        if (name.rfind("en", 0) != 0) {
+            continue;
         }
+        // Verify interface name is en followed strictly by digits
+        bool all_digits = true;
+        for (size_t i = 2; i < name.length(); ++i) {
+            if (!std::isdigit(static_cast<unsigned char>(name[i]))) {
+                all_digits = false;
+                break;
+            }
+        }
+        if (!all_digits || name.length() <= 2) {
+            continue;
+        }
+
+        std::string ip(ip_str);
+        // Strictly filter out link-local IPs (169.254.*) and loopback/invalid IPs
+        if (ip.rfind("169.254.", 0) == 0 || ip.rfind("127.", 0) == 0 || ip == "0.0.0.0") {
+            continue;
+        }
+
+        std::string type = (name == "en0") ? "wifi" : "ethernet";
 
         adapters.push_back(NetworkAdapter{
             .name = name,
-            .ip = std::string(ip_str),
+            .ip = ip,
             .type = type,
             .is_up = is_up,
             .is_loopback = is_loopback

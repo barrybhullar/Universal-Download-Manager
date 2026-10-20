@@ -1,4 +1,4 @@
-# Architecture Decision Records (ADRs) — TurboBond C++
+# Architecture Decision Records (ADRs) — Universal Download Manager (UDM)
 
 ## ADR-001: Modern C++20 Standard
 * **Context:** The previous Tauri/Rust implementation required a Webview runtime (WebKit) which increased RAM consumption to ~80-100MB and could feel web-like.
@@ -13,3 +13,11 @@
 ## ADR-003: Interface-Level Socket Binding via IP_BOUNDIF
 * **Context:** Multi-NIC aggregation requires distributing parallel HTTP streams across Ethernet (`en7`) and Wi-Fi (`en0`).
 * **Decision:** Use macOS BSD socket option `IP_BOUNDIF` and `CURLOPT_INTERFACE` to explicitly bind sockets to network interfaces by name/index.
+
+## ADR-004: Native Audio & Notification Feedback for Completion Events
+* **Context:** Industry standard download managers (IDM, Free Download Manager) deliver auditory and visual confirmation upon download completion.
+* **Decision:** Use macOS native `NSSound` (`@"Glass"`) and `NSUserNotificationCenter` for high-performance, non-blocking completion alerts.
+
+## ADR-005: SQLite Fallback and NULL-Safe Column Access
+* **Context:** High-concurrency or sandboxed environments can experience transient locking or missing text fields causing NULL pointer dereferences in `sqlite3_column_text`.
+* **Decision:** Implement `safe_text()` wrapper returning empty string for NULL columns, and fallback gracefully from WAL journal mode to DELETE journal mode if shared-memory lock fails with disk I/O error.

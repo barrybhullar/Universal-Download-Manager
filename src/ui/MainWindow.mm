@@ -6,6 +6,7 @@
 #include <string>
 #include <unordered_set>
 #include <iostream>
+#include <curl/curl.h>
 
 // Custom IDM Mini Progress Bar for Table Cell
 @interface IDMTableCellProgressBar : NSControl
@@ -186,8 +187,28 @@
     NSMutableArray<CategoryTreeItem*>* _rootItems;
     NSMutableArray<CategoryTreeItem*>* _visibleTreeItems;
     std::unordered_set<std::string> _seenDownloadIds;
+    std::unordered_map<std::string, std::string> _lastKnownStatuses;
     bool _isFirstRefresh;
     BOOL _isUpdatingSelection;
+
+    // Scheduler controls
+    BOOL _schedulerActive;
+    NSString* _schedulerStartTime;
+    NSString* _schedulerStopTime;
+    NSTimer* _schedulerTimer;
+    NSButton* _schedStartChk;
+    NSTextField* _schedStartTimeField;
+    NSButton* _schedStopChk;
+    NSTextField* _schedStopTimeField;
+
+    // Grabber controls
+    NSTextField* _grabberUrlField;
+    NSButton* _grabberVideoChk;
+    NSButton* _grabberAudioChk;
+    NSButton* _grabberDocsChk;
+    NSWindow* _grabberResultsWindow;
+    NSMutableArray<NSMutableDictionary*>* _grabberDiscoveredItems;
+    NSTableView* _grabberTableView;
 }
 
 - (instancetype)initWithOrchestrator:(std::shared_ptr<turbobond::Orchestrator>)orchestrator {
@@ -201,7 +222,7 @@
                                                    styleMask:style
                                                      backing:NSBackingStoreBuffered
                                                        defer:NO];
-    window.title = @"Universal Downloader Manager (UDM)";
+    window.title = @"Universal Download Manager (UDM)";
     window.minSize = NSMakeSize(1020, 560);
     window.releasedWhenClosed = NO;
 
@@ -596,6 +617,11 @@
     [menu addItem:[NSMenuItem separatorItem]];
     [menu addItemWithTitle:@"Resume Download" action:@selector(onResumeContext) keyEquivalent:@""];
     [menu addItemWithTitle:@"Pause Download" action:@selector(onPauseContext) keyEquivalent:@""];
+    [menu addItemWithTitle:@"Restart / Redownload" action:@selector(onRestartContext) keyEquivalent:@""];
+    [menu addItem:[NSMenuItem separatorItem]];
+    [menu addItemWithTitle:@"Copy Download URL" action:@selector(onCopyUrlContext) keyEquivalent:@""];
+    [menu addItemWithTitle:@"Copy File Path" action:@selector(onCopyPathContext) keyEquivalent:@""];
+    [menu addItemWithTitle:@"Properties..." action:@selector(onPropertiesContext) keyEquivalent:@""];
     [menu addItem:[NSMenuItem separatorItem]];
     [menu addItemWithTitle:@"Delete Entry" action:@selector(onDeleteContext) keyEquivalent:@""];
     [menu addItemWithTitle:@"Delete File from Disk" action:@selector(onDeleteDiskContext) keyEquivalent:@""];
@@ -640,7 +666,7 @@
 }
 
 - (void)startPolling {
-    _pollTimer = [NSTimer timerWithTimeInterval:0.4
+    _pollTimer = [NSTimer timerWithTimeInterval:0.25
                                         repeats:YES
                                           block:^(NSTimer* timer) {
         (void)timer;
@@ -656,6 +682,7 @@
     if (_isFirstRefresh) {
         for (const auto& dl : _allDownloads) {
             _seenDownloadIds.insert(dl.id);
+            _lastKnownStatuses[dl.id] = dl.status;
         }
         _isFirstRefresh = false;
     } else {
@@ -666,6 +693,22 @@
                     [self openPopoutForDownloadId:dl.id];
                 }
             }
+
+            auto it = _lastKnownStatuses.find(dl.id);
+            if (it != _lastKnownStatuses.end()) {
+                if (it->second != "completed" && dl.status == "completed") {
+                    // Play native macOS completion chime
+                    [[NSSound soundNamed:@"Glass"] play];
+
+                    // Deliver native macOS notification banner
+                    NSUserNotification* notif = [[NSUserNotification alloc] init];
+                    notif.title = @"UDM: Download Complete";
+                    notif.informativeText = [NSString stringWithFormat:@"\"%s\" is ready.", dl.filename.c_str()];
+                    notif.soundName = NSUserNotificationDefaultSoundName;
+                    [[NSUserNotificationCenter defaultUserNotificationCenter] deliverNotification:notif];
+                }
+            }
+            _lastKnownStatuses[dl.id] = dl.status;
         }
     }
 
@@ -900,6 +943,7 @@
     if (resp == NSAlertFirstButtonReturn) {
         for (const auto& id : idsToDelete) {
             _orchestrator->delete_download(id, false);
+            _seenDownloadIds.erase(id);
             NSString* dlKey = [NSString stringWithUTF8String:id.c_str()];
             if (dlKey && _popoutWindows[dlKey]) {
                 [_popoutWindows[dlKey] close];
@@ -912,6 +956,7 @@
     } else if (resp == NSAlertSecondButtonReturn) {
         for (const auto& id : idsToDelete) {
             _orchestrator->delete_download(id, true);
+            _seenDownloadIds.erase(id);
             NSString* dlKey = [NSString stringWithUTF8String:id.c_str()];
             if (dlKey && _popoutWindows[dlKey]) {
                 [_popoutWindows[dlKey] close];
@@ -964,23 +1009,23 @@
         heading.drawsBackground = NO;
         [v addSubview:heading];
 
-        NSButton* startChk = [NSButton checkboxWithTitle:@"Start download queue automatically at:" target:nil action:nil];
-        startChk.frame = NSMakeRect(20, 230, 270, 22);
-        startChk.state = NSControlStateValueOn;
-        [v addSubview:startChk];
+        _schedStartChk = [NSButton checkboxWithTitle:@"Start download queue automatically at:" target:nil action:nil];
+        _schedStartChk.frame = NSMakeRect(20, 230, 270, 22);
+        _schedStartChk.state = NSControlStateValueOn;
+        [v addSubview:_schedStartChk];
 
-        NSTextField* startTime = [[NSTextField alloc] initWithFrame:NSMakeRect(295, 230, 100, 22)];
-        startTime.stringValue = @"02:00:00";
-        [v addSubview:startTime];
+        _schedStartTimeField = [[NSTextField alloc] initWithFrame:NSMakeRect(295, 230, 100, 22)];
+        _schedStartTimeField.stringValue = @"02:00:00";
+        [v addSubview:_schedStartTimeField];
 
-        NSButton* stopChk = [NSButton checkboxWithTitle:@"Stop download queue at:" target:nil action:nil];
-        stopChk.frame = NSMakeRect(20, 195, 270, 22);
-        stopChk.state = NSControlStateValueOn;
-        [v addSubview:stopChk];
+        _schedStopChk = [NSButton checkboxWithTitle:@"Stop download queue at:" target:nil action:nil];
+        _schedStopChk.frame = NSMakeRect(20, 195, 270, 22);
+        _schedStopChk.state = NSControlStateValueOn;
+        [v addSubview:_schedStopChk];
 
-        NSTextField* stopTime = [[NSTextField alloc] initWithFrame:NSMakeRect(295, 195, 100, 22)];
-        stopTime.stringValue = @"07:00:00";
-        [v addSubview:stopTime];
+        _schedStopTimeField = [[NSTextField alloc] initWithFrame:NSMakeRect(295, 195, 100, 22)];
+        _schedStopTimeField.stringValue = @"07:00:00";
+        [v addSubview:_schedStopTimeField];
 
         NSButton* turnOffChk = [NSButton checkboxWithTitle:@"Turn off computer when downloads complete" target:nil action:nil];
         turnOffChk.frame = NSMakeRect(20, 155, 440, 22);
@@ -1010,10 +1055,50 @@
 - (void)onSchedulerApply:(id)sender {
     NSWindow* w = [(NSView*)sender window];
     [w close];
+
+    _schedulerActive = (_schedStartChk.state == NSControlStateValueOn || _schedStopChk.state == NSControlStateValueOn);
+    _schedulerStartTime = [_schedStartTimeField.stringValue copy];
+    _schedulerStopTime = [_schedStopTimeField.stringValue copy];
+
+    if (_schedulerTimer) {
+        [_schedulerTimer invalidate];
+        _schedulerTimer = nil;
+    }
+
+    if (_schedulerActive) {
+        __weak MainWindowController* weakSelf = self;
+        _schedulerTimer = [NSTimer scheduledTimerWithTimeInterval:10.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
+            (void)timer;
+            [weakSelf checkSchedulerTick];
+        }];
+    }
+
     NSAlert* a = [[NSAlert alloc] init];
-    a.messageText = @"Scheduler Applied";
-    a.informativeText = @"Schedule active. Universal Downloader Manager will automatically manage queue start/stop times.";
+    a.messageText = @"Scheduler Active";
+    a.informativeText = [NSString stringWithFormat:@"UDM Scheduler is active:\n• Start Queue: %@\n• Stop Queue: %@",
+                         _schedulerStartTime ? _schedulerStartTime : @"Disabled",
+                         _schedulerStopTime ? _schedulerStopTime : @"Disabled"];
     [a runModal];
+}
+
+- (void)checkSchedulerTick {
+    if (!_schedulerActive || !_orchestrator) return;
+    NSDateFormatter* df = [[NSDateFormatter alloc] init];
+    [df setDateFormat:@"HH:mm:ss"];
+    NSString* nowStr = [df stringFromDate:[NSDate date]];
+
+    if (_schedStartChk.state == NSControlStateValueOn && _schedulerStartTime.length >= 5) {
+        if ([nowStr hasPrefix:[_schedulerStartTime substringToIndex:5]]) {
+            _orchestrator->resume_all();
+            [self refreshDownloads];
+        }
+    }
+    if (_schedStopChk.state == NSControlStateValueOn && _schedulerStopTime.length >= 5) {
+        if ([nowStr hasPrefix:[_schedulerStopTime substringToIndex:5]]) {
+            _orchestrator->pause_all();
+            [self refreshDownloads];
+        }
+    }
 }
 
 - (void)onStartQueueClicked {
@@ -1052,11 +1137,11 @@
         urlLbl.drawsBackground = NO;
         [v addSubview:urlLbl];
 
-        NSTextField* grabUrl = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 222, 480, 24)];
+        _grabberUrlField = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 222, 480, 24)];
         NSPasteboard* pb = [NSPasteboard generalPasteboard];
         NSString* clip = [pb stringForType:NSPasteboardTypeString];
-        grabUrl.stringValue = (clip && [clip hasPrefix:@"http"]) ? clip : @"https://";
-        [v addSubview:grabUrl];
+        _grabberUrlField.stringValue = (clip && [clip hasPrefix:@"http"]) ? clip : @"https://";
+        [v addSubview:_grabberUrlField];
 
         NSTextField* filterLbl = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 190, 480, 18)];
         filterLbl.stringValue = @"Select File Types to Grab:";
@@ -1066,20 +1151,20 @@
         filterLbl.drawsBackground = NO;
         [v addSubview:filterLbl];
 
-        NSButton* grabVideo = [NSButton checkboxWithTitle:@"Video files (mp4, mkv, webm, avi, mov)" target:nil action:nil];
-        grabVideo.frame = NSMakeRect(20, 164, 300, 20);
-        grabVideo.state = NSControlStateValueOn;
-        [v addSubview:grabVideo];
+        _grabberVideoChk = [NSButton checkboxWithTitle:@"Video files (mp4, mkv, webm, avi, mov, m3u8)" target:nil action:nil];
+        _grabberVideoChk.frame = NSMakeRect(20, 164, 340, 20);
+        _grabberVideoChk.state = NSControlStateValueOn;
+        [v addSubview:_grabberVideoChk];
 
-        NSButton* grabAudio = [NSButton checkboxWithTitle:@"Audio files (mp3, flac, wav, aac, m4a)" target:nil action:nil];
-        grabAudio.frame = NSMakeRect(20, 140, 300, 20);
-        grabAudio.state = NSControlStateValueOn;
-        [v addSubview:grabAudio];
+        _grabberAudioChk = [NSButton checkboxWithTitle:@"Audio files (mp3, flac, wav, aac, m4a)" target:nil action:nil];
+        _grabberAudioChk.frame = NSMakeRect(20, 140, 340, 20);
+        _grabberAudioChk.state = NSControlStateValueOn;
+        [v addSubview:_grabberAudioChk];
 
-        NSButton* grabDocs = [NSButton checkboxWithTitle:@"Documents & Archives (zip, rar, 7z, pdf)" target:nil action:nil];
-        grabDocs.frame = NSMakeRect(20, 116, 300, 20);
-        grabDocs.state = NSControlStateValueOn;
-        [v addSubview:grabDocs];
+        _grabberDocsChk = [NSButton checkboxWithTitle:@"Documents & Archives (zip, rar, 7z, pdf, dmg, iso)" target:nil action:nil];
+        _grabberDocsChk.frame = NSMakeRect(20, 116, 360, 20);
+        _grabberDocsChk.state = NSControlStateValueOn;
+        [v addSubview:_grabberDocsChk];
 
         NSButton* startGrab = [[NSButton alloc] initWithFrame:NSMakeRect(390, 16, 110, 32)];
         startGrab.title = @"Start Grabbing";
@@ -1101,17 +1186,249 @@
 - (void)onExecuteGrabber:(id)sender {
     NSWindow* w = [(NSView*)sender window];
     [w close];
-    NSAlert* a = [[NSAlert alloc] init];
-    a.messageText = @"Site Grabber Started";
-    a.informativeText = @"Scanning site for all media files. Detected streams will be added to the queue automatically.";
-    [a runModal];
+
+    NSString* targetUrl = [_grabberUrlField.stringValue stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (![targetUrl hasPrefix:@"http://"] && ![targetUrl hasPrefix:@"https://"]) {
+        NSAlert* a = [[NSAlert alloc] init];
+        a.messageText = @"Invalid URL";
+        a.informativeText = @"Please enter a valid HTTP or HTTPS address to scan.";
+        [a runModal];
+        return;
+    }
+
+    BOOL grabVideo = (_grabberVideoChk.state == NSControlStateValueOn);
+    BOOL grabAudio = (_grabberAudioChk.state == NSControlStateValueOn);
+    BOOL grabDocs  = (_grabberDocsChk.state == NSControlStateValueOn);
+
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        CURL* curl = curl_easy_init();
+        std::string htmlBuffer;
+        if (curl) {
+            curl_easy_setopt(curl, CURLOPT_URL, [targetUrl UTF8String]);
+            curl_easy_setopt(curl, CURLOPT_USERAGENT, "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+            curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+            curl_easy_setopt(curl, CURLOPT_TIMEOUT, 12L);
+            curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+            curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, +[](void* ptr, size_t size, size_t nmemb, void* userdata) -> size_t {
+                std::string* s = reinterpret_cast<std::string*>(userdata);
+                s->append(reinterpret_cast<const char*>(ptr), size * nmemb);
+                return size * nmemb;
+            });
+            curl_easy_setopt(curl, CURLOPT_WRITEDATA, &htmlBuffer);
+            curl_easy_perform(curl);
+            curl_easy_cleanup(curl);
+        }
+
+        NSMutableArray<NSMutableDictionary*>* discovered = [NSMutableArray array];
+        NSMutableSet<NSString*>* seenUrls = [NSMutableSet set];
+        NSURL* baseUrl = [NSURL URLWithString:targetUrl];
+
+        NSString* html = [NSString stringWithUTF8String:htmlBuffer.c_str()];
+        if (html && html.length > 0) {
+            NSRegularExpression* regex = [NSRegularExpression regularExpressionWithPattern:@"(?:href|src)\\s*=\\s*[\"']([^\"'#]+)[\"']"
+                                                                                  options:NSRegularExpressionCaseInsensitive
+                                                                                    error:nil];
+            NSArray<NSTextCheckingResult*>* matches = [regex matchesInString:html options:0 range:NSMakeRange(0, html.length)];
+            for (NSTextCheckingResult* m in matches) {
+                if (m.numberOfRanges < 2) continue;
+                NSString* rawLink = [html substringWithRange:[m rangeAtIndex:1]];
+                NSURL* fullUrl = [NSURL URLWithString:rawLink relativeToURL:baseUrl];
+                if (!fullUrl || !fullUrl.absoluteString) continue;
+                NSString* absStr = fullUrl.absoluteString;
+                if ([seenUrls containsObject:absStr]) continue;
+                [seenUrls addObject:absStr];
+
+                NSString* ext = [[absStr pathExtension] lowercaseString];
+                if ([ext containsString:@"?"]) ext = [[ext componentsSeparatedByString:@"?"] firstObject];
+
+                BOOL isVid = [@[@"mp4", @"mkv", @"webm", @"avi", @"mov", @"flv", @"m3u8", @"mpd"] containsObject:ext];
+                BOOL isAud = [@[@"mp3", @"m4a", @"flac", @"wav", @"aac", @"ogg", @"opus"] containsObject:ext];
+                BOOL isDoc = [@[@"zip", @"rar", @"7z", @"tar", @"gz", @"pdf", @"dmg", @"pkg", @"iso", @"exe"] containsObject:ext];
+
+                if ((isVid && grabVideo) || (isAud && grabAudio) || (isDoc && grabDocs)) {
+                    NSString* fn = [fullUrl lastPathComponent];
+                    if (!fn || fn.length == 0 || [fn isEqualToString:@"/"]) fn = @"grabbed_media";
+                    NSString* cat = isVid ? @"Video" : (isAud ? @"Audio" : @"Document");
+                    [discovered addObject:[NSMutableDictionary dictionaryWithDictionary:@{
+                        @"filename": fn,
+                        @"url": absStr,
+                        @"category": cat,
+                        @"selected": @YES
+                    }]];
+                }
+            }
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self showGrabberResults:discovered startUrl:targetUrl];
+        });
+    });
+}
+
+- (void)showGrabberResults:(NSMutableArray<NSMutableDictionary*>*)items startUrl:(NSString*)startUrl {
+    _grabberDiscoveredItems = items;
+    if (items.count == 0) {
+        NSAlert* a = [[NSAlert alloc] init];
+        a.messageText = @"No Media Found";
+        a.informativeText = [NSString stringWithFormat:@"No matching media streams or files were detected at:\n%@", startUrl];
+        [a runModal];
+        return;
+    }
+
+    _grabberResultsWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(180, 180, 680, 420)
+                                                       styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
+                                                         backing:NSBackingStoreBuffered
+                                                           defer:NO];
+    _grabberResultsWindow.title = [NSString stringWithFormat:@"Site Grabber Results — %lu files found", (unsigned long)items.count];
+    _grabberResultsWindow.releasedWhenClosed = NO;
+
+    NSView* v = _grabberResultsWindow.contentView;
+
+    NSTextField* summary = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 380, 640, 24)];
+    summary.stringValue = [NSString stringWithFormat:@"Found %lu files matching your filter criteria on: %@", (unsigned long)items.count, startUrl];
+    summary.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+    summary.editable = NO;
+    summary.bezeled = NO;
+    summary.drawsBackground = NO;
+    [v addSubview:summary];
+
+    NSScrollView* scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(20, 60, 640, 310)];
+    scroll.hasVerticalScroller = YES;
+    scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+
+    NSTextView* tv = [[NSTextView alloc] initWithFrame:scroll.bounds];
+    tv.editable = NO;
+    tv.font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
+    NSMutableString* listStr = [NSMutableString string];
+    for (size_t i = 0; i < items.count; ++i) {
+        [listStr appendFormat:@"[%zu] (%@) %@\n    %@\n\n", i + 1, items[i][@"category"], items[i][@"filename"], items[i][@"url"]];
+    }
+    tv.string = listStr;
+    scroll.documentView = tv;
+    [v addSubview:scroll];
+
+    NSButton* addAllBtn = [[NSButton alloc] initWithFrame:NSMakeRect(490, 14, 170, 32)];
+    addAllBtn.title = [NSString stringWithFormat:@"Download All (%lu)", (unsigned long)items.count];
+    addAllBtn.bezelStyle = NSBezelStyleRounded;
+    addAllBtn.target = self;
+    addAllBtn.action = @selector(onAddAllGrabbed:);
+    [v addSubview:addAllBtn];
+
+    NSButton* closeBtn = [[NSButton alloc] initWithFrame:NSMakeRect(380, 14, 100, 32)];
+    closeBtn.title = @"Cancel";
+    closeBtn.bezelStyle = NSBezelStyleRounded;
+    closeBtn.target = _grabberResultsWindow;
+    closeBtn.action = @selector(close);
+    [v addSubview:closeBtn];
+
+    [_grabberResultsWindow makeKeyAndOrderFront:nil];
+}
+
+- (void)onAddAllGrabbed:(id)sender {
+    (void)sender;
+    if (_grabberDiscoveredItems && _orchestrator) {
+        for (NSDictionary* item in _grabberDiscoveredItems) {
+            NSString* u = item[@"url"];
+            NSString* fn = item[@"filename"];
+            if (u && u.length > 0) {
+                _orchestrator->add_download([u UTF8String], [fn UTF8String], "");
+            }
+        }
+        [self refreshDownloads];
+    }
+    if (_grabberResultsWindow) {
+        [_grabberResultsWindow close];
+    }
 }
 
 - (void)onTableDoubleClicked:(id)sender {
     (void)sender;
     NSInteger row = _tableView.selectedRow;
     if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
-        [self openPopoutForDownloadId:_displayedDownloads[row].id];
+        const auto& dl = _displayedDownloads[row];
+        if (dl.status == "completed") {
+            std::string full_path = dl.destination_dir + "/" + dl.filename;
+            NSString* p = [NSString stringWithUTF8String:full_path.c_str()];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:p]) {
+                [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:p]];
+                return;
+            }
+        }
+        [self openPopoutForDownloadId:dl.id];
+    }
+}
+
+- (void)onRestartContext {
+    NSInteger row = _tableView.clickedRow >= 0 ? _tableView.clickedRow : _tableView.selectedRow;
+    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
+        _orchestrator->restart_download(_displayedDownloads[row].id);
+        [self refreshDownloads];
+    }
+}
+
+- (void)onCopyUrlContext {
+    NSInteger row = _tableView.clickedRow >= 0 ? _tableView.clickedRow : _tableView.selectedRow;
+    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
+        NSString* u = [NSString stringWithUTF8String:_displayedDownloads[row].source_url.c_str()];
+        [[NSPasteboard generalPasteboard] clearContents];
+        [[NSPasteboard generalPasteboard] setString:u forType:NSPasteboardTypeString];
+    }
+}
+
+- (void)onCopyPathContext {
+    NSInteger row = _tableView.clickedRow >= 0 ? _tableView.clickedRow : _tableView.selectedRow;
+    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
+        std::string full_path = _displayedDownloads[row].destination_dir + "/" + _displayedDownloads[row].filename;
+        NSString* p = [NSString stringWithUTF8String:full_path.c_str()];
+        [[NSPasteboard generalPasteboard] clearContents];
+        [[NSPasteboard generalPasteboard] setString:p forType:NSPasteboardTypeString];
+    }
+}
+
+- (void)onPropertiesContext {
+    NSInteger row = _tableView.clickedRow >= 0 ? _tableView.clickedRow : _tableView.selectedRow;
+    if (row < 0 || row >= static_cast<NSInteger>(_displayedDownloads.size())) return;
+    const auto& dl = _displayedDownloads[row];
+
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.messageText = [NSString stringWithFormat:@"Download Properties: %s", dl.filename.c_str()];
+
+    double sz_mb = dl.total_size > 0 ? (dl.total_size / (1024.0 * 1024.0)) : 0;
+    double dl_mb = dl.downloaded_size / (1024.0 * 1024.0);
+
+    std::string full_path = dl.destination_dir + "/" + dl.filename;
+    BOOL fileExists = [[NSFileManager defaultManager] fileExistsAtPath:[NSString stringWithUTF8String:full_path.c_str()]];
+
+    alert.informativeText = [NSString stringWithFormat:
+        @"• File Name: %s\n"
+        @"• Status: %s\n"
+        @"• Total Size: %.2f MB (%lld bytes)\n"
+        @"• Downloaded: %.2f MB (%.1f%%)\n"
+        @"• Destination: %s\n"
+        @"• Source URL: %s\n"
+        @"• Created At: %s\n"
+        @"• Local File: %@",
+        dl.filename.c_str(),
+        dl.status.c_str(),
+        sz_mb, (long long)dl.total_size,
+        dl_mb, dl.progress,
+        dl.destination_dir.c_str(),
+        dl.source_url.c_str(),
+        dl.created_at.c_str(),
+        fileExists ? @"Available on Disk" : @"Not Found / In Progress"
+    ];
+
+    [alert addButtonWithTitle:@"Close"];
+    if (fileExists) {
+        [alert addButtonWithTitle:@"Show in Finder"];
+        [alert addButtonWithTitle:@"Open File"];
+    }
+
+    NSModalResponse resp = [alert runModal];
+    if (resp == NSAlertSecondButtonReturn && fileExists) {
+        [[NSWorkspace sharedWorkspace] selectFile:[NSString stringWithUTF8String:full_path.c_str()] inFileViewerRootedAtPath:@""];
+    } else if (resp == NSAlertThirdButtonReturn && fileExists) {
+        [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:[NSString stringWithUTF8String:full_path.c_str()]]];
     }
 }
 
@@ -1136,68 +1453,6 @@
     [pop showWindow:nil];
     [pop.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
-}
-
-- (void)onOpenPopoutContext {
-    NSInteger row = _tableView.clickedRow;
-    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
-        [self openPopoutForDownloadId:_displayedDownloads[row].id];
-    }
-}
-
-- (void)onOpenFileContext {
-    NSInteger row = _tableView.clickedRow;
-    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
-        const auto& dl = _displayedDownloads[row];
-        std::string full_path = dl.destination_dir + "/" + dl.filename;
-        NSString* p = [NSString stringWithUTF8String:full_path.c_str()];
-        [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:p]];
-    }
-}
-
-- (void)onOpenFolderContext {
-    NSInteger row = _tableView.clickedRow >= 0 ? _tableView.clickedRow : _tableView.selectedRow;
-    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
-        const auto& dl = _displayedDownloads[row];
-        NSString* p = [NSString stringWithUTF8String:dl.destination_dir.c_str()];
-        [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:p]];
-    } else {
-        auto settings = _orchestrator->get_settings();
-        NSString* p = [NSString stringWithUTF8String:settings.default_download_dir.c_str()];
-        [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:p]];
-    }
-}
-
-- (void)onPauseContext {
-    NSInteger row = _tableView.clickedRow;
-    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
-        _orchestrator->pause_download(_displayedDownloads[row].id);
-        [self refreshDownloads];
-    }
-}
-
-- (void)onResumeContext {
-    NSInteger row = _tableView.clickedRow;
-    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
-        _orchestrator->resume_download(_displayedDownloads[row].id);
-        [self refreshDownloads];
-    }
-}
-
-- (void)onDeleteContext {
-    NSInteger row = _tableView.clickedRow;
-    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
-        _orchestrator->delete_download(_displayedDownloads[row].id, false);
-        [self refreshDownloads];
-    }
-}
-
-- (void)onDeleteDiskContext {
-    NSInteger row = _tableView.clickedRow;
-    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
-        _orchestrator->delete_download(_displayedDownloads[row].id, true);
-        [self refreshDownloads];
-    }
 }
 
 - (void)controlTextDidChange:(NSNotification *)obj {

@@ -46,6 +46,9 @@ static size_t curl_write_callback(void* contents, size_t size, size_t nmemb, voi
         if (http_code >= 400) {
             return 0; // abort write on HTTP error
         }
+        if (http_code == 200 && ctx->segment && ctx->segment->start_byte > 0) {
+            return 0; // server rejected Range; abort non-zero segment to prevent corruption
+        }
     }
 
     size_t total_bytes = size * nmemb;
@@ -228,6 +231,10 @@ static size_t probe_header_cb(char* buffer, size_t size, size_t nitems, void* us
 }
 
 bool DownloadTask::probe_remote_file() {
+    if (!is_running_ || is_paused_) {
+        return false;
+    }
+
     // If total_size was already provided (e.g. from browser extension or clen param), trust it!
     if (record_.total_size > 0) {
         supports_ranges_ = true;
@@ -257,9 +264,24 @@ bool DownloadTask::probe_remote_file() {
     CURL* curl = curl_easy_init();
     if (!curl) return false;
 
+    WriteContext probe_ctx{
+        .fd = -1,
+        .current_offset = 0,
+        .total_downloaded = nullptr,
+        .segment = nullptr,
+        .segment_mutex = nullptr,
+        .is_paused = &is_paused_,
+        .is_running = &is_running_,
+        .curl = curl
+    };
+
     ProbeHeaderData probe;
     curl_easy_setopt(curl, CURLOPT_URL, record_.source_url.c_str());
     curl_easy_setopt(curl, CURLOPT_USERAGENT, BROWSER_USER_AGENT);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, curl_xferinfo_callback);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &probe_ctx);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 
     struct curl_slist* headers = nullptr;
     if (record_.source_url.find("googlevideo") != std::string::npos || record_.source_url.find("youtube") != std::string::npos || record_.source_url.find("videoplayback") != std::string::npos) {
@@ -274,8 +296,8 @@ bool DownloadTask::probe_remote_file() {
     }
 
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 4L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 6L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 3L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 5L);
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, probe_header_cb);
     curl_easy_setopt(curl, CURLOPT_HEADERDATA, &probe);
 
@@ -299,6 +321,11 @@ bool DownloadTask::probe_remote_file() {
         curl_slist_free_all(headers);
     }
 
+    if (!is_running_ || is_paused_) {
+        curl_easy_cleanup(curl);
+        return false;
+    }
+
     if (response_code >= 400 || res != CURLE_OK) {
         probe.total_size = 0;
         record_.total_size = 0;
@@ -314,7 +341,7 @@ bool DownloadTask::probe_remote_file() {
             }
         }
         supports_ranges_ = (response_code == 206) || probe.supports_ranges;
-    } else if (!is_streaming_server) {
+    } else if (!is_streaming_server && is_running_ && !is_paused_) {
         // Fallback: test with Range: bytes=0-0 GET request if HEAD failed or 405
         curl_easy_setopt(curl, CURLOPT_NOBODY, 0L);
         curl_easy_setopt(curl, CURLOPT_RANGE, "0-0");
@@ -350,10 +377,17 @@ void DownloadTask::run() {
 
         if (record_.total_size <= 0) {
             probe_remote_file();
+            if (!is_running_ || is_paused_) {
+                return;
+            }
             // Persist the discovered total_size to DB so UI shows correct size
             if (db_ && record_.total_size > 0) {
                 db_->update_progress(record_.id, record_.downloaded_size, record_.total_size, 0.0, 0, "downloading");
             }
+        }
+
+        if (!is_running_ || is_paused_) {
+            return;
         }
 
         // Check for existing saved segments in database (for RESUME!)
@@ -415,6 +449,19 @@ void DownloadTask::run() {
             }
         }
         total_downloaded_ = initial_bytes;
+
+        // Pre-allocate destination file if size is known
+        try {
+            std::filesystem::create_directories(record_.destination_dir);
+        } catch (...) {}
+        std::string full_dest_path = record_.destination_dir + "/" + record_.filename;
+        int pre_fd = open(full_dest_path.c_str(), O_CREAT | O_RDWR, 0644);
+        if (pre_fd >= 0) {
+            if (record_.total_size > 0) {
+                ftruncate(pre_fd, record_.total_size);
+            }
+            close(pre_fd);
+        }
 
         // Clear worker threads list
         worker_threads_.clear();
@@ -513,7 +560,7 @@ void DownloadTask::run() {
                         if (s.status == "error") {
                             any_error = true;
                         }
-                        if (s.status == "downloading") {
+                        if (s.status == "downloading" || s.status == "waiting") {
                             any_downloading = true;
                         }
                         if (s.status != "done") {
@@ -523,13 +570,15 @@ void DownloadTask::run() {
                 }
             }
 
-            // CRITICAL FIX: If 0 bytes have been downloaded, it CANNOT be completed!
-            if (current == 0) {
+            // If 0 bytes have been downloaded and no workers are running, transfer failed
+            if (current == 0 && !any_downloading) {
                 all_done = false;
+                any_error = true;
             }
-            // If total_size <= 1024 bytes and it is an audio/video file, it was an error page, NOT a completed download!
-            if (current <= 1024 && (record_.filename.find(".mp4") != std::string::npos || record_.filename.find(".webm") != std::string::npos || record_.filename.find(".wav") != std::string::npos || record_.filename.find(".mp3") != std::string::npos || record_.filename.find(".m4a") != std::string::npos)) {
+            // If total_size <= 1024 bytes and it is an audio/video file, it was an error page
+            if (current <= 1024 && !any_downloading && (record_.filename.find(".mp4") != std::string::npos || record_.filename.find(".webm") != std::string::npos || record_.filename.find(".wav") != std::string::npos || record_.filename.find(".mp3") != std::string::npos || record_.filename.find(".m4a") != std::string::npos)) {
                 all_done = false;
+                any_error = true;
             }
 
             // NEVER mark completed if paused or cancelled or if any segment failed
@@ -552,8 +601,8 @@ void DownloadTask::run() {
                 break;
             }
 
-            // Handle failure: if no worker is downloading and there is an error, mark as error
-            if (!is_paused_ && is_running_ && !any_downloading && any_error && !all_done) {
+            // Handle failure: if no worker is downloading and there is an error or incomplete state, mark as error
+            if (!is_paused_ && is_running_ && !any_downloading && (any_error || !all_done)) {
                 record_.status = "error";
                 record_.speed_bps = 0;
                 if (db_) {
@@ -619,6 +668,20 @@ void DownloadTask::run_ytdlp() {
         ytdlp_path = "/opt/homebrew/bin/yt-dlp";
     }
 
+    std::string ffmpeg_path = "";
+    const char* ffmpeg_candidates[] = {
+        "/opt/homebrew/bin/ffmpeg",
+        "/usr/local/bin/ffmpeg",
+        "/usr/bin/ffmpeg",
+        "ffmpeg"
+    };
+    for (const char* c : ffmpeg_candidates) {
+        if (access(c, X_OK) == 0) {
+            ffmpeg_path = c;
+            break;
+        }
+    }
+
     std::string fn_lower = record_.filename;
     for (auto& c : fn_lower) c = std::tolower(c);
     std::string ext = "";
@@ -631,6 +694,10 @@ void DownloadTask::run_ytdlp() {
 
     std::vector<std::string> args;
     args.push_back(ytdlp_path);
+    if (!ffmpeg_path.empty()) {
+        args.push_back("--ffmpeg-location");
+        args.push_back(ffmpeg_path);
+    }
     args.push_back("--newline");
     args.push_back("--progress-template");
     args.push_back("DOWNLOAD_PROGRESS:%(progress.downloaded_bytes)s:%(progress.total_bytes)s:%(progress.speed)s:%(progress.eta)s:%(progress.filename)s");
@@ -680,11 +747,35 @@ void DownloadTask::run_ytdlp() {
         }
     }
 
+    std::string download_target = record_.source_url;
+    if (download_target.find("googlevideo.com") != std::string::npos || download_target.find("videoplayback") != std::string::npos) {
+        // Direct googlevideo.com URLs expire and trigger HTTP 403 Forbidden.
+        // Fall back to searching and extracting via YouTube search using the clean video title!
+        std::string search_query = record_.filename;
+        for (const auto& test_ext : {".mp4", ".webm", ".mkv", ".wav", ".mp3", ".m4a"}) {
+            size_t ep = search_query.rfind(test_ext);
+            if (ep != std::string::npos) {
+                search_query = search_query.substr(0, ep);
+            }
+        }
+        size_t bpos = search_query.find('[');
+        if (bpos != std::string::npos) {
+            search_query = search_query.substr(0, bpos);
+        }
+        while (!search_query.empty() && std::isspace(static_cast<unsigned char>(search_query.front()))) search_query.erase(search_query.begin());
+        while (!search_query.empty() && std::isspace(static_cast<unsigned char>(search_query.back()))) search_query.pop_back();
+
+        if (!search_query.empty() && search_query != "YouTube_Video" && search_query != "video" && search_query != "Video_Download") {
+            download_target = "ytsearch1:" + search_query;
+            std::cout << "[UDM] googlevideo.com direct stream redirected to ytsearch: " << download_target << std::endl;
+        }
+    }
+
     std::string out_path = record_.destination_dir + "/" + record_.filename;
     args.push_back("-o");
     args.push_back(out_path);
 
-    args.push_back(record_.source_url);
+    args.push_back(download_target);
 
     // Initialize 4 synthetic segments for UI visualization
     {
@@ -727,6 +818,7 @@ void DownloadTask::run_ytdlp() {
 
     if (pid == 0) {
         // Child process
+        setenv("PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", 1);
         close(pipe_fd[0]);
         dup2(pipe_fd[1], STDOUT_FILENO);
         dup2(pipe_fd[1], STDERR_FILENO);
@@ -903,6 +995,10 @@ void DownloadTask::run_ytdlp() {
 }
 
 void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end, const std::string& iface_name) {
+    if (!is_running_ || is_paused_) {
+        return;
+    }
+
     if (end > 0 && start > end) {
         std::lock_guard<std::mutex> lock(segments_mutex_);
         if (segment_idx < static_cast<int>(segments_.size())) {
@@ -964,7 +1060,7 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
         http_headers = curl_slist_append(http_headers, "Sec-Fetch-Dest: video");
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, http_headers);
     }
-    if (record_.total_size > 0 && end >= start) {
+    if (supports_ranges_ && record_.total_size > 0 && end >= start) {
         std::string range_str = std::to_string(start) + "-" + std::to_string(end);
         curl_easy_setopt(curl, CURLOPT_RANGE, range_str.c_str());
     }
@@ -997,9 +1093,12 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
             }
         }
         int64_t new_start = start + already;
-        if (new_start <= end) {
+        if (supports_ranges_ && end > 0 && new_start <= end) {
             std::string range_str = std::to_string(new_start) + "-" + std::to_string(end);
             curl_easy_setopt(curl, CURLOPT_RANGE, range_str.c_str());
+            curl_easy_setopt(curl, CURLOPT_INTERFACE, nullptr);
+            res = curl_easy_perform(curl);
+        } else if (!supports_ranges_ || end == 0) {
             curl_easy_setopt(curl, CURLOPT_INTERFACE, nullptr);
             res = curl_easy_perform(curl);
         }
@@ -1024,6 +1123,8 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
             } else if (is_paused_ || !is_running_) {
                 segments_[segment_idx].status = "paused";
             } else if (res == CURLE_OK && segments_[segment_idx].downloaded_bytes > 0) {
+                segments_[segment_idx].status = "done";
+            } else if (res == CURLE_OK && !supports_ranges_) {
                 segments_[segment_idx].status = "done";
             } else {
                 segments_[segment_idx].status = "error";

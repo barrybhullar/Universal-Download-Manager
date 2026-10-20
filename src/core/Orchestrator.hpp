@@ -43,6 +43,7 @@ public:
 
     void pause_download(const std::string& id);
     void resume_download(const std::string& id);
+    void restart_download(const std::string& id);
     void pause_all();
     void resume_all();
     bool delete_download(const std::string& id, bool delete_file = false);
@@ -76,7 +77,7 @@ private:
     std::vector<NetworkAdapter> adapters_;
     std::unordered_map<std::string, std::shared_ptr<DownloadTask>> tasks_;
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> recent_urls_;
-    std::mutex mutex_;
+    std::recursive_mutex mutex_;
     ProgressCallback global_callback_;
     NewDownloadRequestCallback new_download_request_cb_;
 };

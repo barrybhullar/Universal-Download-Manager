@@ -78,7 +78,8 @@ server_thread.start()
 print(f"[E2E] Range-capable test HTTP server listening on port {PORT}...")
 
 # 3. Run test_download_bonding
-cmd = ["./tests/test_download_bonding", f"http://127.0.0.1:{PORT}/testfile.bin", OUT_FILE]
+binary = "./build/test_download_bonding" if os.path.exists("./build/test_download_bonding") else "./tests/test_download_bonding"
+cmd = [binary, f"http://127.0.0.1:{PORT}/testfile.bin", OUT_FILE]
 print(f"[E2E] Running: {' '.join(cmd)}")
 ret = subprocess.run(cmd)
 

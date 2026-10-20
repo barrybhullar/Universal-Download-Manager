@@ -1,10 +1,10 @@
-# TurboBond Memory State
+# Universal Download Manager (UDM) Memory State
 
-## Active Project Details
-- **Product Name:** TurboBond (Internet Download Manager)
-- **Application Bundle:** `/Applications/TurboBond.app`
-- **Source Location:** `/Users/barrybhullar/Documents/Websites /Extensions/turbobond-cpp`
-- **Extension Location:** `/Users/barrybhullar/Documents/Websites /Extensions/turbobond/extension`
+## Core Identity
+- **Product Name:** Universal Download Manager (UDM)
+- **Application Bundle:** `/Applications/Universal Download Manager.app`
+- **Source Location:** `/Users/barrybhullar/Documents/Websites /Extensions/UDM`
+- **Extension Location:** `/Users/barrybhullar/Documents/Websites /Extensions/UDM/extension`
 - **HTTP Bridge:** `http://127.0.0.1:41785`
 
 ## Completed Milestones
@@ -28,7 +28,13 @@
    - Top-right outside-video floating button badge matching Screenshot 5.
    - Exact IDM dropdown menu with `Download all` and numbered quality options (`1. ... 1080p`, `2. ... 720p`, `3. ... 540p`, `4. ... 360p`, `5. ... MP3`).
    - Sky-blue selection highlight (`#8ec4f7`) with dark text.
-7. **Verification & Delivery:**
-   - Built and codesigned with 0 errors, 0 warnings.
-   - Live downloads verified at 3.00+ MB/sec.
-   - Screenshots captured and confirmed.
+7. **Industry-Standard Downloader Features & Robustness:**
+   - **Audio Chime & Notifications:** Native chime (`NSSound "Glass"`) and macOS notification alerts when downloads complete.
+   - **Context Menu:** "Restart / Redownload", "Copy Download URL", "Copy File Path", "Properties...", "Open", "Open Folder", "Delete".
+   - **Double-Click Handling:** Intelligently opens completed files directly with default system handlers, or opens the IDM Download Status Popout for active/paused downloads.
+   - **Site Grabber:** Asynchronous HTML crawler parsing video (`mp4`, `webm`, `m3u8`), audio (`mp3`, `flac`, `wav`), documents (`pdf`, `epub`), and archives (`zip`, `tar`, `dmg`) with batch queuing.
+   - **Queue Scheduler:** Functional start/stop queue scheduler running as an automated background loop.
+   - **Engine & Storage Safety:** Guarded NULL SQLite column reads, path traversal sanitization, graceful fallback from WAL to DELETE mode, and libcurl xferinfo cancellation.
+8. **Verification & Delivery:**
+   - Unit tests, regression tests, and protocol/E2E bonding tests passing 100% with exact SHA-256 integrity verification.
+   - Built and codesigned with 0 errors into `/Applications/Universal Download Manager.app`.

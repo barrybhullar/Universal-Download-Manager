@@ -30,8 +30,33 @@ function isYouTubeVideoUrl(url) {
     return (
         url.includes('googlevideo.com/videoplayback') ||
         url.includes('youtube.com/videoplayback') ||
+        url.includes('chillflix.lol') ||
+        url.includes('net77.cc') ||
         (url.includes('videoplayback') && (url.includes('mime=video') || url.includes('mime=audio')))
     );
+}
+
+function extractYouTubeWatchUrl(pageUrl) {
+    if (!pageUrl) return '';
+    try {
+        const u = new URL(pageUrl);
+        if (u.hostname.includes('youtube.com')) {
+            if (u.pathname === '/watch') {
+                const v = u.searchParams.get('v');
+                if (v) return `https://www.youtube.com/watch?v=${v}`;
+            } else if (u.pathname.startsWith('/shorts/')) {
+                const id = u.pathname.split('/shorts/')[1].split('/')[0].split('?')[0];
+                if (id) return `https://www.youtube.com/watch?v=${id}`;
+            } else if (u.pathname.startsWith('/embed/')) {
+                const id = u.pathname.split('/embed/')[1].split('/')[0].split('?')[0];
+                if (id) return `https://www.youtube.com/watch?v=${id}`;
+            }
+        } else if (u.hostname === 'youtu.be') {
+            const id = u.pathname.replace(/^\//, '').split('?')[0];
+            if (id) return `https://www.youtube.com/watch?v=${id}`;
+        }
+    } catch (_) { }
+    return pageUrl;
 }
 
 function isMediaUrl(url) {
@@ -40,10 +65,11 @@ function isMediaUrl(url) {
     if (url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('chrome-extension:')) return false;
     const cleanUrl = url.split('?')[0].toLowerCase();
     return MEDIA_EXTENSIONS.some(ext => cleanUrl.endsWith(ext)) ||
-           isYouTubeVideoUrl(url) ||
-           url.includes('mime=video') ||
-           url.includes('mime=audio') ||
-           url.includes('.m3u8');
+        isYouTubeVideoUrl(url) ||
+        url.includes('mime=video') ||
+        url.includes('mime=audio') ||
+        url.includes('.m3u8') ||
+        url.includes('.mpd');
 }
 
 function getMediaExtension(url, contentType = '') {
@@ -122,11 +148,11 @@ function getItagNumber(url) {
 }
 
 // High-quality video itags (no audio stream — DASH)
-const DASH_VIDEO_ITAGS = new Set([137,248,399,136,247,398,135,244,397,134,243,396,133,242,395,160,278,394]);
+const DASH_VIDEO_ITAGS = new Set([137, 248, 399, 136, 247, 398, 135, 244, 397, 134, 243, 396, 133, 242, 395, 160, 278, 394]);
 // Audio itags
-const DASH_AUDIO_ITAGS = new Set([140,141,171,251,250,249,256,258,139]);
+const DASH_AUDIO_ITAGS = new Set([140, 141, 171, 251, 250, 249, 256, 258, 139]);
 // Muxed (video+audio) itags
-const MUXED_ITAGS     = new Set([22,18,43,36,17]);
+const MUXED_ITAGS = new Set([22, 18, 43, 36, 17]);
 
 // 1. Setup Context Menus on install
 chrome.runtime.onInstalled.addListener(() => {
@@ -156,6 +182,30 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 // Handle Context Menu clicks
+chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
+    if (req.action === 'sendDownload') {
+        sendDownloadToApp(req.url, req.filename || '', req.sizeBytes || 0, req.pageUrl || '').then(res => sendResponse(res));
+        return true;
+    }
+    if (req.action === 'sendTorrent') {
+        sendTorrentToApp(req.magnet || '').then(res => sendResponse(res));
+        return true;
+    }
+    if (req.action === 'getTabMedia') {
+        const tabId = req.tabId ?? sender.tab?.id;
+        sendResponse({ media: tabMedia.get(tabId) || [] });
+        return true;
+    }
+    if (req.action === 'mediaDetectedFromDOM') {
+        if (sender.tab?.id != null && req.media) {
+            registerDetectedMedia(sender.tab.id, req.media);
+        }
+        sendResponse({ received: true });
+        return true;
+    }
+    return false;
+});
+
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     if (info.menuItemId === 'udm-link' && info.linkUrl) {
         if (info.linkUrl.startsWith('magnet:')) {
@@ -212,8 +262,8 @@ chrome.webRequest.onHeadersReceived.addListener(
             if (chrome.runtime.lastError || !tab) return;
 
             const isAudio = contentType.startsWith('audio/') ||
-                            url.includes('mime=audio') ||
-                            ['mp3', 'm4a', 'aac', 'flac', 'wav', 'ogg', 'opus'].includes(ext);
+                url.includes('mime=audio') ||
+                ['mp3', 'm4a', 'aac', 'flac', 'wav', 'ogg', 'opus'].includes(ext);
             const mediaType = isAudio ? 'audio' : 'video';
             const cleanTitle = cleanMediaTitle(tab.title, isAudio ? 'Audio_Download' : 'Video_Download');
             const sanitizedUrl = cleanStreamUrl(url);
@@ -224,11 +274,18 @@ chrome.webRequest.onHeadersReceived.addListener(
                 const qualLabel = getYouTubeQualityLabel(url);
                 const isDashVideo = DASH_VIDEO_ITAGS.has(itag);
                 const isDashAudio = DASH_AUDIO_ITAGS.has(itag);
-                const isMuxed    = MUXED_ITAGS.has(itag) || (!isDashVideo && !isDashAudio);
+                const isMuxed = MUXED_ITAGS.has(itag) || (!isDashVideo && !isDashAudio);
+
+                const ytWatchUrl = extractYouTubeWatchUrl(tab.url);
+                const targetDownloadUrl = (ytWatchUrl && (ytWatchUrl.includes('youtube.com') || ytWatchUrl.includes('youtu.be')))
+                    ? ytWatchUrl
+                    : sanitizedUrl;
 
                 const streamItem = {
                     id: 'yt_' + Math.random().toString(36).substring(2, 9),
-                    url: sanitizedUrl,
+                    url: targetDownloadUrl,
+                    streamUrl: sanitizedUrl,
+                    pageUrl: tab.url,
                     title: cleanTitle,
                     filename: `${cleanTitle} [${qualLabel}].${ext}`,
                     ext: ext.toUpperCase(),
@@ -252,6 +309,8 @@ chrome.webRequest.onHeadersReceived.addListener(
             registerDetectedMedia(details.tabId, {
                 id: 'm_' + Math.random().toString(36).substring(2, 9),
                 url: sanitizedUrl,
+                streamUrl: sanitizedUrl,
+                pageUrl: tab.url,
                 title: cleanTitle,
                 filename: filename,
                 ext: ext.toUpperCase(),
@@ -320,7 +379,7 @@ chrome.downloads.onCreated.addListener(async (downloadItem) => {
     const url = downloadItem.finalUrl || downloadItem.url;
     if (!url || url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('chrome-extension:')) return;
 
-    let fn = (downloadItem.filename || '').split(/[/\\]/).pop().toLowerCase();
+    let fn = (downloadItem.filename || '').split(/[/\\\\]/).pop().toLowerCase();
     let urlPath = url.split('?')[0].toLowerCase();
 
     // Check if filename or URL matches any extension in user's capture_file_types
@@ -336,20 +395,21 @@ chrome.downloads.onCreated.addListener(async (downloadItem) => {
     try {
         await chrome.downloads.cancel(downloadItem.id);
         await chrome.downloads.erase({ id: downloadItem.id });
-    } catch (_) {}
+    } catch (_) { }
 
     let origFn = downloadItem.filename || '';
     if (origFn.includes('/') || origFn.includes('\\')) {
         origFn = origFn.split(/[/\\]/).pop();
     }
-    await sendDownloadToApp(url, origFn);
+    const sizeBytes = downloadItem.fileSize || downloadItem.totalBytes || downloadItem.sizeBytes || 0;
+    await sendDownloadToApp(url, origFn, sizeBytes, urlPath);
 });
 
 // URL debounce cache to prevent duplicate download triggers
 const recentSentUrls = new Map();
 
 // 5. Send direct download to UDM Desktop Application
-async function sendDownloadToApp(url, filename = '', sizeBytes = 0) {
+async function sendDownloadToApp(url, filename = '', sizeBytes = 0, pageUrl = '') {
     if (!url) return { success: false, error: 'Empty URL' };
     const now = Date.now();
     const lastSent = recentSentUrls.get(url);
@@ -370,19 +430,20 @@ async function sendDownloadToApp(url, filename = '', sizeBytes = 0) {
                 url,
                 filename: filename || '',
                 destination: null,
-                sizeBytes: sizeBytes || 0
+                sizeBytes: sizeBytes || 0,
+                pageUrl: pageUrl || ''
             })
         });
         const data = await res.json();
         if (data.id || data.filename) {
-            notifyUser('Download Started!', `Added "${data.filename || filename || 'File'}" to UDM.`);
+            notifyUser('Download Started!', `Added \"${data.filename || filename || 'File'}\" to UDM.`);
             return { success: true, data };
         } else {
             notifyUser('UDM Error', data.error || 'Failed to start download.');
             return { success: false, error: data.error };
         }
     } catch (err) {
-        notifyUser('UDM Offline', 'Please launch Universal Downloader Manager from /Applications.');
+        notifyUser('UDM Offline', 'Please launch Universal Download Manager from /Applications.');
         return { success: false, error: 'App not running' };
     }
 }
@@ -404,27 +465,27 @@ async function sendTorrentToApp(magnetUrl) {
             return { success: false, error: data.error };
         }
     } catch (err) {
-        notifyUser('UDM Offline', 'Please launch Universal Downloader Manager first.');
+        notifyUser('UDM Offline', 'Please launch Universal Download Manager first.');
         return { success: false, error: 'App not running' };
     }
 }
 
+// 7. Check app health and sync settings
 async function checkAppHealth() {
     try {
         const res = await fetch(`${UDM_API}/health`, { signal: AbortSignal.timeout(1500) });
         const data = await res.json();
         const isOk = data && (
             data.status === 'ok' ||
-            data.app === 'Universal Downloader Manager' ||
+            data.app === 'Universal Download Manager' ||
+            data.short_name === 'UDM' ||
             data.app === 'TurboBond'   // backward compat
         );
         if (isOk && data.capture_file_types) {
             chrome.storage.local.set({ capture_file_types: data.capture_file_types });
         }
         return isOk;
-    } catch (_) {
-        return false;
-    }
+    } catch (_) { return false; }
 }
 
 // Periodically sync settings from desktop app
@@ -439,32 +500,3 @@ function notifyUser(title, message) {
         message: message
     });
 }
-
-// 7. Message listener from popup / content scripts
-chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
-    if (req.action === 'sendDownload') {
-        sendDownloadToApp(req.url, req.filename, req.sizeBytes).then(res => sendResponse(res));
-        return true;
-    }
-    if (req.action === 'sendTorrent') {
-        sendTorrentToApp(req.magnet).then(res => sendResponse(res));
-        return true;
-    }
-    if (req.action === 'checkHealth') {
-        checkAppHealth().then(status => sendResponse({ isRunning: status }));
-        return true;
-    }
-    if (req.action === 'getTabMedia') {
-        const tabId = req.tabId || (sender.tab ? sender.tab.id : null);
-        const mediaList = tabId ? (tabMedia.get(tabId) || []) : [];
-        sendResponse({ media: mediaList });
-        return true;
-    }
-    if (req.action === 'mediaDetectedFromDOM') {
-        if (sender.tab && sender.tab.id) {
-            registerDetectedMedia(sender.tab.id, req.media);
-        }
-        sendResponse({ ok: true });
-        return true;
-    }
-});

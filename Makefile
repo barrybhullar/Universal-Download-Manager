@@ -37,7 +37,7 @@ OBJS := $(OBJS:.mm=.o)
 
 TARGET = build/UDM
 
-APP_BUNDLE ?= build/Universal Downloader Manager.app
+APP_BUNDLE ?= build/Universal Download Manager.app
 APP_CONTENTS = $(APP_BUNDLE)/Contents
 APP_MACOS = $(APP_CONTENTS)/MacOS
 APP_RESOURCES = $(APP_CONTENTS)/Resources
@@ -52,31 +52,32 @@ all: $(TARGET) bundle
 
 $(TARGET): $(OBJS)
 	@mkdir -p build
-	$(CXX) $(OBJS) $(LDFLAGS) -o $(TARGET)
+	$(CXX) $(OBJS) -o $(TARGET) $(LDFLAGS)
 	@echo "Build successful: $(TARGET)"
 
 bundle: $(TARGET)
 	@mkdir -p "$(APP_MACOS)"
 	@mkdir -p "$(APP_RESOURCES)"
-	@cp $(TARGET) "$(APP_MACOS)/UDM"
+	cp $(TARGET) "$(APP_MACOS)/UDM"
 	@if [ -f "assets/AppIcon.icns" ]; then \
 		cp "assets/AppIcon.icns" "$(APP_RESOURCES)/AppIcon.icns"; \
-	elif [ -f "../turbobond/assets/icon.icns" ]; then \
-		cp "../turbobond/assets/icon.icns" "$(APP_RESOURCES)/AppIcon.icns"; \
+	elif [ -d "assets/UDM.iconset" ]; then \
+		iconutil -c icns assets/UDM.iconset -o "$(APP_RESOURCES)/AppIcon.icns"; \
 	fi
 	@echo '<?xml version="1.0" encoding="UTF-8"?>' > "$(APP_CONTENTS)/Info.plist"
 	@echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' >> "$(APP_CONTENTS)/Info.plist"
 	@echo '<plist version="1.0"><dict>' >> "$(APP_CONTENTS)/Info.plist"
 	@echo '  <key>CFBundleExecutable</key><string>UDM</string>' >> "$(APP_CONTENTS)/Info.plist"
 	@echo '  <key>CFBundleIconFile</key><string>AppIcon</string>' >> "$(APP_CONTENTS)/Info.plist"
-	@echo '  <key>CFBundleIdentifier</key><string>com.udm.universaldownloader</string>' >> "$(APP_CONTENTS)/Info.plist"
-	@echo '  <key>CFBundleName</key><string>Universal Downloader Manager</string>' >> "$(APP_CONTENTS)/Info.plist"
+	@echo '  <key>CFBundleIdentifier</key><string>com.sirradudes.udm</string>' >> "$(APP_CONTENTS)/Info.plist"
+	@echo '  <key>CFBundleName</key><string>Universal Download Manager</string>' >> "$(APP_CONTENTS)/Info.plist"
+	@echo '  <key>CFBundleDisplayName</key><string>Universal Download Manager</string>' >> "$(APP_CONTENTS)/Info.plist"
 	@echo '  <key>CFBundlePackageType</key><string>APPL</string>' >> "$(APP_CONTENTS)/Info.plist"
 	@echo '  <key>CFBundleShortVersionString</key><string>2.0</string>' >> "$(APP_CONTENTS)/Info.plist"
 	@echo '  <key>LSMinimumSystemVersion</key><string>14.0</string>' >> "$(APP_CONTENTS)/Info.plist"
 	@echo '  <key>NSHighResolutionCapable</key><true/>' >> "$(APP_CONTENTS)/Info.plist"
-	@echo '  <key>NSDownloadsFolderUsageDescription</key><string>Universal Downloader Manager requires access to your Downloads folder to save downloaded files.</string>' >> "$(APP_CONTENTS)/Info.plist"
-	@echo '  <key>NSDocumentsFolderUsageDescription</key><string>Universal Downloader Manager requires access to your Documents folder to save downloaded files.</string>' >> "$(APP_CONTENTS)/Info.plist"
+	@echo '  <key>NSDownloadsFolderUsageDescription</key><string>Universal Download Manager requires access to your Downloads folder to save downloaded files.</string>' >> "$(APP_CONTENTS)/Info.plist"
+	@echo '  <key>NSDocumentsFolderUsageDescription</key><string>Universal Download Manager requires access to your Documents folder to save downloaded files.</string>' >> "$(APP_CONTENTS)/Info.plist"
 	@echo '</dict></plist>' >> "$(APP_CONTENTS)/Info.plist"
 	@codesign --force --deep --sign - "$(APP_BUNDLE)"
 	@echo "Packaged and codesigned: $(APP_BUNDLE)"
@@ -86,16 +87,33 @@ dmg: bundle
 	@rm -rf build/dmg_root/*
 	@cp -R "$(APP_BUNDLE)" "build/dmg_root/"
 	@ln -sf /Applications "build/dmg_root/Applications"
-	@hdiutil create -volname "Universal Downloader Manager" -srcfolder "build/dmg_root" -ov -format UDZO "build/UniversalDownloaderManager.dmg"
+	@hdiutil create -volname "Universal Download Manager" -srcfolder "build/dmg_root" -ov -format UDZO "build/UniversalDownloaderManager.dmg"
 	@rm -rf "build/dmg_root"
 	@echo "Created DMG: build/UniversalDownloaderManager.dmg"
 
 install: bundle
 	@mkdir -p "/Applications"
-	@rm -rf "/Applications/Universal Downloader Manager.app"
+	@rm -rf "/Applications/Universal Download Manager.app"
 	@cp -R "$(APP_BUNDLE)" "/Applications/"
-	@echo "Installed to /Applications/Universal Downloader Manager.app"
+	@echo "Installed to /Applications/Universal Download Manager.app"
 
 clean:
 	rm -f $(OBJS) $(TARGET)
 	rm -rf build
+
+TEST_CORE_SRCS = src/storage/Database.cpp \
+                 src/core/NetworkInterface.cpp \
+                 src/core/TorrentEngine.cpp \
+                 src/core/DownloadTask.cpp \
+                 src/core/Orchestrator.cpp
+
+test:
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) $(TEST_CORE_SRCS) tests/test_suite.cpp -o build/test_suite $(LDFLAGS)
+	$(CXX) $(CXXFLAGS) $(TEST_CORE_SRCS) tests/test_audit_suite.cpp -o build/test_audit_suite $(LDFLAGS)
+	$(CXX) $(CXXFLAGS) $(TEST_CORE_SRCS) tests/test_download_bonding.cpp -o build/test_download_bonding $(LDFLAGS)
+	@echo "=== Running UDM Unit Tests ==="
+	./build/test_suite
+	@echo "=== Running UDM Audit & Regression Suite ==="
+	./build/test_audit_suite
+	@echo "=== All Tests Passed Successfully! ==="

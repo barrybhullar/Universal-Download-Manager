@@ -6,8 +6,59 @@
 #include <cstring>
 #include <iostream>
 #include <sstream>
+#include <filesystem>
 
 namespace turbobond {
+
+static std::string extract_json_val(const std::string& src, const std::string& key) {
+    std::string needle = "\"" + key + "\"";
+    size_t pos = src.find(needle);
+    if (pos == std::string::npos) return "";
+    size_t colon = src.find(':', pos + needle.length());
+    if (colon == std::string::npos) return "";
+    size_t start_quote = src.find('"', colon);
+    if (start_quote == std::string::npos) return "";
+    
+    std::string val;
+    bool escaped = false;
+    for (size_t i = start_quote + 1; i < src.length(); ++i) {
+        char c = src[i];
+        if (escaped) {
+            if (c == '"') val += '"';
+            else if (c == '\\') val += '\\';
+            else if (c == '/') val += '/';
+            else if (c == 'n') val += '\n';
+            else if (c == 'r') val += '\r';
+            else if (c == 't') val += '\t';
+            else { val += '\\'; val += c; }
+            escaped = false;
+        } else if (c == '\\') {
+            escaped = true;
+        } else if (c == '"') {
+            break;
+        } else {
+            val += c;
+        }
+    }
+    return val;
+}
+
+static int64_t extract_json_num(const std::string& src, const std::string& key) {
+    std::string needle = "\"" + key + "\"";
+    size_t pos = src.find(needle);
+    if (pos == std::string::npos) return 0;
+    size_t colon = src.find(':', pos + needle.length());
+    if (colon == std::string::npos) return 0;
+    size_t start = src.find_first_not_of(" \t\r\n\"", colon + 1);
+    if (start == std::string::npos) return 0;
+    size_t end = src.find_first_of(",}\" \t\r\n", start);
+    std::string num_str = (end == std::string::npos) ? src.substr(start) : src.substr(start, end - start);
+    try {
+        return std::stoll(num_str);
+    } catch (...) {
+        return 0;
+    }
+}
 
 ExtensionBridge::ExtensionBridge(std::shared_ptr<Orchestrator> orchestrator, int port)
     : orchestrator_(std::move(orchestrator)), port_(port) {}
@@ -135,17 +186,19 @@ void ExtensionBridge::handle_client(int client_fd) {
             "Access-Control-Allow-Origin: *\r\n"
             "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
             "Access-Control-Allow-Headers: Content-Type\r\n"
+            "Access-Control-Allow-Private-Network: true\r\n"
             "Content-Length: 0\r\n\r\n";
         send(client_fd, cors_res.c_str(), cors_res.length(), 0);
         return;
     }
 
-    if (path == "/health" || path == "/settings") {
+    if (path == "/health" || path == "/settings" || path == "/info" || path == "/status") {
         auto settings = orchestrator_->get_settings();
         std::ostringstream json;
         json << "{"
              << "\"status\":\"ok\","
-             << "\"app\":\"Universal Downloader Manager\","
+             << "\"app\":\"Universal Download Manager\","
+             << "\"short_name\":\"UDM\","
              << "\"version\":\"2.0\","
              << "\"capture_file_types\":\"" << settings.capture_file_types << "\""
              << "}";
@@ -177,60 +230,17 @@ void ExtensionBridge::handle_client(int client_fd) {
         size_t body_pos = request.find("\r\n\r\n");
         std::string body = (body_pos != std::string::npos) ? request.substr(body_pos + 4) : "";
 
-        // Robust JSON extractor for "url", "torrentId", and "filename" with unescaping
-        auto extract_json_val = [](const std::string& src, const std::string& key) -> std::string {
-            std::string needle = "\"" + key + "\"";
-            size_t pos = src.find(needle);
-            if (pos == std::string::npos) return "";
-            size_t colon = src.find(':', pos + needle.length());
-            if (colon == std::string::npos) return "";
-            size_t start_quote = src.find('"', colon);
-            if (start_quote == std::string::npos) return "";
-            
-            std::string val;
-            bool escaped = false;
-            for (size_t i = start_quote + 1; i < src.length(); ++i) {
-                char c = src[i];
-                if (escaped) {
-                    if (c == '"') val += '"';
-                    else if (c == '\\') val += '\\';
-                    else if (c == '/') val += '/';
-                    else if (c == 'n') val += '\n';
-                    else if (c == 'r') val += '\r';
-                    else if (c == 't') val += '\t';
-                    else { val += '\\'; val += c; }
-                    escaped = false;
-                } else if (c == '\\') {
-                    escaped = true;
-                } else if (c == '"') {
-                    break;
-                } else {
-                    val += c;
-                }
-            }
-            return val;
-        };
-
         std::string url = extract_json_val(body, "url");
         if (url.empty()) url = extract_json_val(body, "torrentId");
-        std::string filename = extract_json_val(body, "filename");
-
-        auto extract_json_num = [](const std::string& src, const std::string& key) -> int64_t {
-            std::string needle = "\"" + key + "\"";
-            size_t pos = src.find(needle);
-            if (pos == std::string::npos) return 0;
-            size_t colon = src.find(':', pos + needle.length());
-            if (colon == std::string::npos) return 0;
-            size_t start = src.find_first_not_of(" \t\r\n\"", colon + 1);
-            if (start == std::string::npos) return 0;
-            size_t end = src.find_first_of(",}\" \t\r\n", start);
-            std::string num_str = (end == std::string::npos) ? src.substr(start) : src.substr(start, end - start);
-            try {
-                return std::stoll(num_str);
-            } catch (...) {
-                return 0;
-            }
-        };
+        std::string raw_filename = extract_json_val(body, "filename");
+        // Security check: strictly sanitize against directory traversal
+        std::string filename = std::filesystem::path(raw_filename).filename().string();
+        std::string page_url = extract_json_val(body, "pageUrl");
+        if (page_url.empty()) page_url = extract_json_val(body, "referer");
+        if (url.find("googlevideo.com") != std::string::npos && !page_url.empty() &&
+            (page_url.find("youtube.com") != std::string::npos || page_url.find("youtu.be") != std::string::npos)) {
+            url = page_url;
+        }
 
         int64_t size_bytes = extract_json_num(body, "sizeBytes");
         if (size_bytes <= 0) size_bytes = extract_json_num(body, "total_size");
@@ -245,18 +255,6 @@ void ExtensionBridge::handle_client(int client_fd) {
     } else if (path == "/pause" && method == "POST") {
         size_t body_pos = request.find("\r\n\r\n");
         std::string body = (body_pos != std::string::npos) ? request.substr(body_pos + 4) : "";
-        auto extract_json_val = [](const std::string& src, const std::string& key) -> std::string {
-            std::string needle = "\"" + key + "\"";
-            size_t pos = src.find(needle);
-            if (pos == std::string::npos) return "";
-            size_t colon = src.find(':', pos);
-            if (colon == std::string::npos) return "";
-            size_t start_quote = src.find('"', colon);
-            if (start_quote == std::string::npos) return "";
-            size_t end_quote = src.find('"', start_quote + 1);
-            if (end_quote == std::string::npos) return "";
-            return src.substr(start_quote + 1, end_quote - start_quote - 1);
-        };
         std::string id = extract_json_val(body, "id");
         if (!id.empty()) {
             orchestrator_->pause_download(id);
@@ -268,18 +266,6 @@ void ExtensionBridge::handle_client(int client_fd) {
     } else if (path == "/resume" && method == "POST") {
         size_t body_pos = request.find("\r\n\r\n");
         std::string body = (body_pos != std::string::npos) ? request.substr(body_pos + 4) : "";
-        auto extract_json_val = [](const std::string& src, const std::string& key) -> std::string {
-            std::string needle = "\"" + key + "\"";
-            size_t pos = src.find(needle);
-            if (pos == std::string::npos) return "";
-            size_t colon = src.find(':', pos);
-            if (colon == std::string::npos) return "";
-            size_t start_quote = src.find('"', colon);
-            if (start_quote == std::string::npos) return "";
-            size_t end_quote = src.find('"', start_quote + 1);
-            if (end_quote == std::string::npos) return "";
-            return src.substr(start_quote + 1, end_quote - start_quote - 1);
-        };
         std::string id = extract_json_val(body, "id");
         if (!id.empty()) {
             orchestrator_->resume_download(id);
@@ -291,21 +277,11 @@ void ExtensionBridge::handle_client(int client_fd) {
     } else if (path == "/delete" && method == "POST") {
         size_t body_pos = request.find("\r\n\r\n");
         std::string body = (body_pos != std::string::npos) ? request.substr(body_pos + 4) : "";
-        auto extract_json_val = [](const std::string& src, const std::string& key) -> std::string {
-            std::string needle = "\"" + key + "\"";
-            size_t pos = src.find(needle);
-            if (pos == std::string::npos) return "";
-            size_t colon = src.find(':', pos);
-            if (colon == std::string::npos) return "";
-            size_t start_quote = src.find('"', colon);
-            if (start_quote == std::string::npos) return "";
-            size_t end_quote = src.find('"', start_quote + 1);
-            if (end_quote == std::string::npos) return "";
-            return src.substr(start_quote + 1, end_quote - start_quote - 1);
-        };
         std::string id = extract_json_val(body, "id");
+        std::string del_file_str = extract_json_val(body, "delete_file");
+        bool del_file = (del_file_str == "true" || del_file_str == "1");
         if (!id.empty()) {
-            orchestrator_->delete_download(id, false);
+            orchestrator_->delete_download(id, del_file);
             response_body = "{\"success\":true}";
         } else {
             status_line = "HTTP/1.1 400 Bad Request";
@@ -320,6 +296,9 @@ void ExtensionBridge::handle_client(int client_fd) {
     http_res << status_line << "\r\n"
              << "Content-Type: application/json\r\n"
              << "Access-Control-Allow-Origin: *\r\n"
+             << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+             << "Access-Control-Allow-Headers: Content-Type\r\n"
+             << "Access-Control-Allow-Private-Network: true\r\n"
              << "Content-Length: " << response_body.length() << "\r\n\r\n"
              << response_body;
 

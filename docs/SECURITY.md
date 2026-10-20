@@ -1,4 +1,4 @@
-# Security & Threat Model — TurboBond C++
+# Security & Threat Model — Universal Download Manager (UDM)
 
 ## 1. Local IPC & Privilege Boundaries
 * The HTTP Extension Bridge binds strictly to `127.0.0.1` (localhost). It rejects all non-local connections.

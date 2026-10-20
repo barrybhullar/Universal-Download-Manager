@@ -1,6 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #include <memory>
 #include <iostream>
+#include <filesystem>
 #include "core/Orchestrator.hpp"
 #include "net/ExtensionBridge.hpp"
 #import "ui/MainWindow.h"
@@ -60,8 +61,38 @@
 @end
 
 int main(int argc, const char * argv[]) {
-    (void)argc;
-    (void)argv;
+    bool headless = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) == "--headless" || std::string(argv[i]) == "-d" || std::string(argv[i]) == "daemon") {
+            headless = true;
+            break;
+        }
+    }
+
+    if (headless) {
+        std::cout << "[UDM Daemon] Running in headless mode on 127.0.0.1:41785" << std::endl;
+        const char* home = getenv("HOME");
+        std::string app_support = home ? (std::string(home) + "/Library/Application Support/UDM") : ".";
+        std::error_code ec;
+        std::filesystem::create_directories(app_support, ec);
+        std::string db_path = app_support + "/udm.db";
+        auto orchestrator = std::make_shared<turbobond::Orchestrator>(db_path);
+        if (!orchestrator->init()) {
+            std::cerr << "[CRITICAL] Failed to initialize Orchestrator" << std::endl;
+            return 1;
+        }
+        auto bridge = std::make_unique<turbobond::ExtensionBridge>(orchestrator, 41785);
+        if (!bridge->start()) {
+            std::cerr << "[CRITICAL] Failed to start ExtensionBridge on 41785" << std::endl;
+            return 1;
+        }
+        std::cout << "[UDM Daemon] Ready and listening on http://127.0.0.1:41785" << std::endl;
+        while (true) {
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
+        return 0;
+    }
+
     @autoreleasepool {
         NSApplication *app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];

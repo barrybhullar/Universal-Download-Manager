@@ -1,4 +1,4 @@
-# Test Plan — TurboBond C++
+# Test Plan — Universal Download Manager (UDM)
 
 ## 1. Automated Unit & Integration Tests
 * `test_adapters`: Verify `getifaddrs` correctly enumerates `en7` (Ethernet) and `en0` (Wi-Fi) and ignores loopback.

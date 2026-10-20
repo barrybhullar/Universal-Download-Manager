@@ -1,4 +1,4 @@
-# Project Rules & Technical Constraints — TurboBond C++
+# Project Rules & Technical Constraints — Universal Download Manager (UDM)
 
 ## 1. C++20 Standards & Memory Safety
 * Strict C++20 standard (`-std=c++20`).

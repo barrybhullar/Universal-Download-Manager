@@ -28,8 +28,23 @@
     }
 
     // Load user settings
-    chrome.storage.local.get({ autoMediaPanel: true }, (res) => {
+    let cachedCaptureTypes = ['exe', 'zip', 'rar', '7z', 'dmg', 'iso', 'tar', 'gz', 'pkg', 'bin', 'apk', 'msi', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'torrent'];
+    chrome.storage.local.get({
+        autoMediaPanel: true,
+        capture_file_types: 'EXE ZIP RAR 7Z DMG ISO TAR GZ PKG BIN APK MSI PDF DOC DOCX XLS XLSX PPT PPTX TORRENT'
+    }, (res) => {
         isAutoCaptureEnabled = res.autoMediaPanel !== false;
+        if (res.capture_file_types) {
+            cachedCaptureTypes = res.capture_file_types.toLowerCase().split(/\s+/).filter(Boolean);
+        }
+    });
+    chrome.storage.onChanged.addListener((changes) => {
+        if (changes.capture_file_types) {
+            cachedCaptureTypes = (changes.capture_file_types.newValue || '').toLowerCase().split(/\s+/).filter(Boolean);
+        }
+        if (changes.autoMediaPanel !== undefined) {
+            isAutoCaptureEnabled = changes.autoMediaPanel.newValue !== false;
+        }
     });
 
     // Inject document_sniffer.js into webpage context for direct YouTube player & stream hooking
@@ -642,7 +657,7 @@
                     if (res && res.success) {
                         showNotificationToast(`⬇️ UDM: Downloading "${formattedFilename}"`);
                     } else {
-                        showNotificationToast('⚠️ UDM is offline. Please launch Universal Downloader Manager.');
+                        showNotificationToast('⚠️ UDM is offline. Please launch Universal Download Manager.');
                     }
                 });
             });
@@ -708,24 +723,21 @@
         // Intercept user-specified file extensions from preferences (e.g. .exe, .zip, .dmg, etc.)
         if (href.startsWith('http://') || href.startsWith('https://')) {
             const cleanUrl = href.split('?')[0].split('#')[0].toLowerCase();
-            chrome.storage.local.get({
-                capture_file_types: 'EXE ZIP RAR 7Z DMG ISO TAR GZ PKG BIN APK MSI PDF DOC DOCX XLS XLSX PPT PPTX TORRENT'
-            }, (res) => {
-                const types = (res.capture_file_types || '').toLowerCase().split(/\s+/).filter(Boolean);
-                const isMatch = types.some(ext => cleanUrl.endsWith('.' + ext));
-                if (isMatch) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    let fn = cleanUrl.split('/').pop() || 'download';
-                    chrome.runtime.sendMessage({
-                        action: 'sendDownload',
-                        url: href,
-                        filename: fn
-                    }, () => {
-                        showNotificationToast(`⚡ Intercepted & sent to UDM: ${fn}`);
-                    });
-                }
-            });
+            const isMatch = cachedCaptureTypes.some(ext => cleanUrl.endsWith('.' + ext));
+            if (isMatch) {
+                e.preventDefault();
+                e.stopPropagation();
+                let fn = cleanUrl.split('/').pop() || 'download';
+                chrome.runtime.sendMessage({
+                    action: 'sendDownload',
+                    url: href,
+                    filename: fn,
+                    pageUrl: window.location.href
+                }, () => {
+                    showNotificationToast(`⚡ Intercepted & sent to UDM: ${fn}`);
+                });
+                return;
+            }
         }
     }, true);
 

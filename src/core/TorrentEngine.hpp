@@ -86,7 +86,7 @@ private:
     std::string resume_dir_;
     std::unique_ptr<lt::session> session_;
 
-    mutable std::mutex mutex_;
+    mutable std::recursive_mutex mutex_;
     std::unordered_map<std::string, lt::torrent_handle> handles_;
     std::unordered_map<std::string, std::string> id_to_hash_;
     std::unordered_map<std::string, std::string> hash_to_id_;

@@ -46,7 +46,7 @@ bool Orchestrator::init() {
     }
 
     adapters_ = NetworkManager::get_active_adapters();
-    std::cout << "[TURBOBOND] Active adapters: " << adapters_.size() << std::endl;
+    std::cout << "[UDM] Active adapters: " << adapters_.size() << std::endl;
     for (const auto& a : adapters_) {
         std::cout << "  - " << a.name << " (" << a.type << ") IP: " << a.ip << std::endl;
     }
@@ -281,76 +281,96 @@ bool Orchestrator::is_torrent(const std::string& id) const {
 }
 
 std::string Orchestrator::prebuffer_download(const std::string& url, const std::string& filename, const std::string& dest_dir, int64_t total_size) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    NewDownloadRequestCallback cb_to_fire;
+    std::string rec_id, rec_url, rec_filename, rec_dest_dir;
 
-    // 10-Second Deduplication
-    auto now = std::chrono::steady_clock::now();
-    auto it = recent_urls_.find(url);
-    if (it != recent_urls_.end()) {
-        auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - it->second).count();
-        if (elapsed < 10) {
-            for (const auto& [tid, task] : tasks_) {
-                if (task->get_record().source_url == url) {
-                    return tid;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
+
+        // 10-Second Deduplication
+        auto now = std::chrono::steady_clock::now();
+        auto it = recent_urls_.find(url);
+        if (it != recent_urls_.end()) {
+            auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - it->second).count();
+            if (elapsed < 10) {
+                for (const auto& [tid, task] : tasks_) {
+                    if (task->get_record().source_url == url) {
+                        return tid;
+                    }
                 }
             }
         }
-    }
-    recent_urls_[url] = now;
+        recent_urls_[url] = now;
 
-    AppSettings settings = db_->get_settings();
-    std::string final_name = filename.empty() ? clean_filename_from_url(url) : filename;
-    if (final_name.find('.') == std::string::npos) {
-        std::string lower_u = url;
-        for (auto& c : lower_u) c = std::tolower(c);
-        if (lower_u.find("mime=audio") != std::string::npos || lower_u.find("mime%2faudio") != std::string::npos) {
-            final_name += ".m4a";
-        } else if (lower_u.find("googlevideo") != std::string::npos || lower_u.find("youtube.com") != std::string::npos || lower_u.find("videoplayback") != std::string::npos || lower_u.find("mime=video") != std::string::npos) {
-            final_name += ".mp4";
+        AppSettings settings = db_->get_settings();
+        std::string final_name = filename.empty() ? clean_filename_from_url(url) : filename;
+        if (final_name.find('.') == std::string::npos) {
+            std::string lower_u = url;
+            for (auto& c : lower_u) c = std::tolower(c);
+            if (lower_u.find("mime=audio") != std::string::npos || lower_u.find("mime%2faudio") != std::string::npos) {
+                final_name += ".m4a";
+            } else if (lower_u.find("googlevideo") != std::string::npos || lower_u.find("youtube.com") != std::string::npos || lower_u.find("videoplayback") != std::string::npos || lower_u.find("mime=video") != std::string::npos) {
+                final_name += ".mp4";
+            }
         }
-    }
-    std::string base_dir = (dest_dir.empty() || dest_dir == settings.default_download_dir) ? settings.default_download_dir : dest_dir;
+        std::string base_dir = (dest_dir.empty() || dest_dir == settings.default_download_dir) ? settings.default_download_dir : dest_dir;
 
-    std::string final_dir = base_dir;
-    if (settings.auto_suggest_folder || dest_dir.empty()) {
-        final_dir = suggest_subfolder_for_file(final_name, base_dir);
-    }
-
-    DownloadRecord record;
-    record.id = generate_id();
-    record.source_url = url;
-    record.filename = final_name;
-    record.destination_dir = final_dir;
-    record.total_size = total_size;
-    record.status = "downloading";
-
-    auto t = std::time(nullptr);
-    auto tm = *std::localtime(&t);
-    std::ostringstream oss;
-    oss << std::put_time(&tm, "%Y-%m-%d %H:%M:%S");
-    record.created_at = oss.str();
-
-    // Start background download task IMMEDIATELY so pre-buffering happens right away!
-    auto task = std::make_shared<DownloadTask>(record, db_, adapters_);
-    tasks_[record.id] = task;
-
-    task->start([this](const DownloadRecord& rec, const std::vector<StreamSegment>& segs) {
-        if (global_callback_) {
-            global_callback_(rec, segs);
+        std::string final_dir = base_dir;
+        if (settings.auto_suggest_folder || dest_dir.empty()) {
+            final_dir = suggest_subfolder_for_file(final_name, base_dir);
         }
-    });
 
-    std::cout << "[UDM] Pre-buffering background download: " << record.filename << " (" << total_size << " bytes) -> " << record.destination_dir << std::endl;
+        DownloadRecord record;
+        record.id = generate_id();
+        record.source_url = url;
+        record.filename = final_name;
+        record.destination_dir = final_dir;
+        record.total_size = total_size;
+        record.status = "downloading";
 
-    if (new_download_request_cb_) {
-        new_download_request_cb_(record.id, record.source_url, record.filename, record.destination_dir);
+        auto t = std::time(nullptr);
+        auto tm = *std::localtime(&t);
+        std::ostringstream oss;
+        oss << std::put_time(&tm, "%Y-%m-%d %H:%M:%S");
+        record.created_at = oss.str();
+
+        // Rule 4: Always call db_->save_download(record) BEFORE starting a DownloadTask thread!
+        db_->save_download(record);
+
+        // Start background download task IMMEDIATELY so pre-buffering happens right away!
+        auto task = std::make_shared<DownloadTask>(record, db_, adapters_);
+        tasks_[record.id] = task;
+
+        task->start([this](const DownloadRecord& rec, const std::vector<StreamSegment>& segs) {
+            ProgressCallback cb;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mutex_);
+                cb = global_callback_;
+            }
+            if (cb) {
+                cb(rec, segs);
+            }
+        });
+
+        std::cout << "[UDM] Pre-buffering background download: " << record.filename << " (" << total_size << " bytes) -> " << record.destination_dir << std::endl;
+
+        cb_to_fire = new_download_request_cb_;
+        rec_id = record.id;
+        rec_url = record.source_url;
+        rec_filename = record.filename;
+        rec_dest_dir = record.destination_dir;
     }
 
-    return record.id;
+    // Rule 2: NEVER invoke UI callbacks while holding mutex_. Unlock first, then fire callback.
+    if (cb_to_fire) {
+        cb_to_fire(rec_id, rec_url, rec_filename, rec_dest_dir);
+    }
+
+    return rec_id;
 }
 
 void Orchestrator::commit_download(const std::string& id, const std::string& filename, const std::string& dest_dir) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = tasks_.find(id);
     if (it != tasks_.end()) {
         auto& task = it->second;
@@ -364,7 +384,7 @@ void Orchestrator::commit_download(const std::string& id, const std::string& fil
 }
 
 void Orchestrator::download_later(const std::string& id, const std::string& filename, const std::string& dest_dir) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = tasks_.find(id);
     if (it != tasks_.end()) {
         auto& task = it->second;
@@ -386,7 +406,7 @@ void Orchestrator::download_later(const std::string& id, const std::string& file
 }
 
 void Orchestrator::discard_download(const std::string& id) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = tasks_.find(id);
     if (it != tasks_.end()) {
         it->second->cancel();
@@ -401,7 +421,7 @@ void Orchestrator::discard_download(const std::string& id) {
 }
 
 std::shared_ptr<DownloadTask> Orchestrator::get_task(const std::string& id) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = tasks_.find(id);
     if (it != tasks_.end()) {
         return it->second;
@@ -410,7 +430,7 @@ std::shared_ptr<DownloadTask> Orchestrator::get_task(const std::string& id) {
 }
 
 void Orchestrator::pause_download(const std::string& id) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (torrent_engine_ && torrent_engine_->has_torrent(id)) {
         torrent_engine_->pause(id);
         return;
@@ -430,7 +450,7 @@ void Orchestrator::pause_download(const std::string& id) {
 }
 
 void Orchestrator::resume_download(const std::string& id) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (torrent_engine_ && torrent_engine_->has_torrent(id)) {
         torrent_engine_->resume(id);
         return;
@@ -456,8 +476,29 @@ void Orchestrator::resume_download(const std::string& id) {
     }
 }
 
+void Orchestrator::restart_download(const std::string& id) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    auto it = tasks_.find(id);
+    if (it != tasks_.end()) {
+        it->second->cancel();
+        tasks_.erase(it);
+    }
+    auto dls = db_->get_all_downloads();
+    for (const auto& d : dls) {
+        if (d.id == id) {
+            std::string full_path = d.destination_dir + "/" + d.filename;
+            std::error_code ec;
+            std::filesystem::remove(full_path, ec);
+            db_->delete_segments(id);
+            db_->update_progress(id, 0, d.total_size, 0.0, 0, "queued");
+            resume_download(id);
+            break;
+        }
+    }
+}
+
 void Orchestrator::pause_all() {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (torrent_engine_) {
         torrent_engine_->pause_all();
     }
@@ -473,7 +514,7 @@ void Orchestrator::pause_all() {
 }
 
 void Orchestrator::resume_all() {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (torrent_engine_) {
         torrent_engine_->resume_all();
     }
@@ -498,7 +539,7 @@ void Orchestrator::resume_all() {
 }
 
 bool Orchestrator::delete_download(const std::string& id, bool delete_file) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (torrent_engine_ && torrent_engine_->has_torrent(id)) {
         torrent_engine_->remove(id, delete_file);
         return db_->delete_download(id, delete_file);
@@ -512,7 +553,7 @@ bool Orchestrator::delete_download(const std::string& id, bool delete_file) {
 }
 
 void Orchestrator::delete_completed() {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto list = db_->get_all_downloads();
     for (const auto& dl : list) {
         if (dl.status == "completed") {
@@ -527,12 +568,12 @@ void Orchestrator::delete_completed() {
 }
 
 bool Orchestrator::move_download(const std::string& id, const std::string& new_dir) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     return db_->update_destination(id, new_dir);
 }
 
 std::vector<DownloadRecord> Orchestrator::get_all_downloads() {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto list = db_->get_all_downloads();
     for (auto& r : list) {
         auto it = tasks_.find(r.id);
@@ -549,7 +590,7 @@ std::vector<DownloadRecord> Orchestrator::get_all_downloads() {
 }
 
 std::vector<StreamSegment> Orchestrator::get_task_segments(const std::string& id) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (torrent_engine_ && torrent_engine_->has_torrent(id)) {
         return torrent_engine_->get_segments(id);
     }

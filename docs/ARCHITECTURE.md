@@ -1,7 +1,7 @@
-# Architecture Document — TurboBond C++
+# Architecture Document — Universal Download Manager (UDM)
 
 ## 1. System Overview
-TurboBond C++ uses a decoupled 3-tier architecture:
+Universal Download Manager uses a decoupled 3-tier architecture:
 1. **Engine Layer (Pure C++20):** Multi-threaded core coordinating socket binding, range downloading, token-bucket throttling, and SQLite persistence.
 2. **Local IPC Layer (POSIX Sockets / HTTP):** Embedded REST server on `127.0.0.1:41785` interacting with browser extensions.
 3. **Presentation Layer (Objective-C++ / AppKit):** Pure native macOS GUI utilizing `NSWindow`, `NSTableView`, `NSVisualEffectView` (Apple liquid vibrancy), and `NSProgressIndicator`.

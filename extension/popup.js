@@ -34,7 +34,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         try {
             const res = await fetch(`${UDM_API}/health`, { signal: AbortSignal.timeout(1500) });
             const data = await res.json();
-            if (data && (data.status === 'ok' || data.app === 'Universal Downloader Manager' || data.app === 'TurboBond')) {
+            if (data && (data.status === 'ok' || data.app === 'Universal Download Manager' || data.app === 'Universal Downloader Manager' || data.app === 'TurboBond')) {
                 statusBadge.className = 'status-badge status-online';
                 statusText.innerText = 'App Online';
                 if (footerDetails) {
@@ -47,7 +47,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         statusBadge.className = 'status-badge status-offline';
         statusText.innerText = 'App Offline';
         if (footerDetails) {
-            footerDetails.innerText = 'Please launch Universal Downloader Manager from /Applications';
+            footerDetails.innerText = 'Please launch Universal Download Manager from /Applications';
         }
         return false;
     }
@@ -103,7 +103,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 btnDownload.innerText = 'Sending...';
                 btnDownload.disabled = true;
 
-                const res = await sendToApp(item.url, item.filename);
+                const pageUrl = item.pageUrl || (activeTab ? activeTab.url : '');
+                const res = await sendToApp(item.url, item.filename, pageUrl);
                 if (res && res.success) {
                     btnDownload.innerText = '✓ Sent!';
                     btnDownload.style.background = '#10b981';
@@ -160,10 +161,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     // Helper: Send download to UDM Desktop Application
-    async function sendToApp(url, title = '') {
+    async function sendToApp(url, title = '', pageUrl = '') {
         const isMagnet = url.startsWith('magnet:') || (!url.startsWith('http') && (url.length === 40 || url.length === 32));
         const endpoint = isMagnet ? `${UDM_API}/add-torrent` : `${UDM_API}/add-download`;
-        const body = isMagnet ? { torrentId: url } : { url, filename: title, destination: null };
+        const body = isMagnet ? { torrentId: url } : { url, filename: title, destination: null, pageUrl: pageUrl || '' };
 
         try {
             const res = await fetch(endpoint, {
@@ -179,7 +180,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 return { success: false };
             }
         } catch (_) {
-            alert('Cannot connect to Universal Downloader Manager. Please ensure UDM is running from /Applications.');
+            alert('Cannot connect to Universal Download Manager. Please ensure UDM is running from /Applications.');
             return { success: false };
         }
     }

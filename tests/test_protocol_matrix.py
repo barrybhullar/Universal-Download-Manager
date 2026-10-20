@@ -79,10 +79,12 @@ httpd = ThreadedServer(("127.0.0.1", PORT), AdvancedHTTPHandler)
 threading.Thread(target=httpd.serve_forever, daemon=True).start()
 print(f"[SERVER] Live test server listening on port {PORT}...")
 
+binary = "./build/test_download_bonding" if os.path.exists("./build/test_download_bonding") else "./tests/test_download_bonding"
+
 # Test 1: No-Range Server Fallback
 out1 = "/tmp/udm_audit_norange.bin"
 if os.path.exists(out1): os.remove(out1)
-cmd1 = ["./tests/test_download_bonding", f"http://127.0.0.1:{PORT}/norange.bin", out1]
+cmd1 = [binary, f"http://127.0.0.1:{PORT}/norange.bin", out1]
 res1 = subprocess.run(cmd1, capture_output=True, text=True)
 assert res1.returncode == 0, f"Failed no-range: {res1.stderr}"
 assert hashlib.sha256(open(out1, "rb").read()).hexdigest() == NORANGE_SHA
@@ -92,7 +94,7 @@ os.remove(out1)
 # Test 2: Redirect 302 Follow
 out2 = "/tmp/udm_audit_redirect.bin"
 if os.path.exists(out2): os.remove(out2)
-cmd2 = ["./tests/test_download_bonding", f"http://127.0.0.1:{PORT}/redirect", out2]
+cmd2 = [binary, f"http://127.0.0.1:{PORT}/redirect", out2]
 res2 = subprocess.run(cmd2, capture_output=True, text=True)
 assert res2.returncode == 0, f"Failed redirect: {res2.stderr}"
 assert hashlib.sha256(open(out2, "rb").read()).hexdigest() == TARGET_SHA
@@ -100,7 +102,7 @@ print("[PASS] 302 Redirect handling verified with exact SHA256!")
 os.remove(out2)
 
 # Test 3: HTTP 404 Error handling
-cmd3 = ["./tests/test_download_bonding", f"http://127.0.0.1:{PORT}/nonexistent.bin", "/tmp/udm_audit_404.bin"]
+cmd3 = [binary, f"http://127.0.0.1:{PORT}/nonexistent.bin", "/tmp/udm_audit_404.bin"]
 res3 = subprocess.run(cmd3, capture_output=True, text=True)
 assert res3.returncode != 0
 print("[PASS] HTTP 404 failure properly rejected and handled!")

@@ -60,7 +60,7 @@ int main(int argc, char* argv[]) {
         if (r.status == "completed") {
             success = true;
             finished = true;
-        } else if (r.status == "failed") {
+        } else if (r.status == "failed" || r.status == "error") {
             success = false;
             finished = true;
         }

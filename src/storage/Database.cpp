@@ -7,6 +7,11 @@
 
 namespace turbobond {
 
+static inline std::string safe_text(sqlite3_stmt* stmt, int col) {
+    const unsigned char* txt = sqlite3_column_text(stmt, col);
+    return txt ? reinterpret_cast<const char*>(txt) : "";
+}
+
 static std::string get_default_download_path() {
     const char* home = getenv("HOME");
     if (!home) {
@@ -30,15 +35,19 @@ Database::~Database() {
 
 bool Database::init() {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (sqlite3_open(db_path_.c_str(), &db_) != SQLITE_OK) {
-        std::cerr << "[DB ERROR] Failed to open SQLite database: " << sqlite3_errmsg(db_) << std::endl;
+    if (sqlite3_open_v2(db_path_.c_str(), &db_, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr) != SQLITE_OK) {
+        std::cerr << "[DB ERROR] Failed to open SQLite database: " << (db_ ? sqlite3_errmsg(db_) : "out of memory") << std::endl;
         return false;
     }
 
-    // Enable WAL mode for high performance
+    // Enable WAL mode for high performance, fallback to DELETE if WAL is unsupported
     char* err_msg = nullptr;
-    sqlite3_exec(db_, "PRAGMA journal_mode=WAL;", nullptr, nullptr, &err_msg);
-    sqlite3_exec(db_, "PRAGMA synchronous=NORMAL;", nullptr, nullptr, &err_msg);
+    if (sqlite3_exec(db_, "PRAGMA journal_mode=WAL;", nullptr, nullptr, &err_msg) != SQLITE_OK) {
+        if (err_msg) sqlite3_free(err_msg);
+        err_msg = nullptr;
+        sqlite3_exec(db_, "PRAGMA journal_mode=DELETE;", nullptr, nullptr, nullptr);
+    }
+    sqlite3_exec(db_, "PRAGMA synchronous=NORMAL;", nullptr, nullptr, nullptr);
 
     const char* schema = R"(
         CREATE TABLE IF NOT EXISTS downloads (
@@ -169,16 +178,16 @@ std::vector<DownloadRecord> Database::get_all_downloads() {
 
     while (sqlite3_step(stmt) == SQLITE_ROW) {
         DownloadRecord dl;
-        dl.id = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
-        dl.filename = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
-        dl.source_url = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2));
-        dl.destination_dir = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 3));
+        dl.id = safe_text(stmt, 0);
+        dl.filename = safe_text(stmt, 1);
+        dl.source_url = safe_text(stmt, 2);
+        dl.destination_dir = safe_text(stmt, 3);
         dl.total_size = sqlite3_column_int64(stmt, 4);
         dl.downloaded_size = sqlite3_column_int64(stmt, 5);
-        dl.status = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 6));
+        dl.status = safe_text(stmt, 6);
         dl.progress = sqlite3_column_double(stmt, 7);
         dl.speed_bps = sqlite3_column_int64(stmt, 8);
-        dl.created_at = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 9));
+        dl.created_at = safe_text(stmt, 9);
         if (dl.status == "completed") {
             dl.eta = "00:00:00";
         } else if (dl.speed_bps > 0 && dl.total_size > dl.downloaded_size) {
@@ -211,8 +220,8 @@ bool Database::delete_download(const std::string& id, bool delete_file) {
         if (sqlite3_prepare_v2(db_, q_sql, -1, &q_stmt, nullptr) == SQLITE_OK) {
             sqlite3_bind_text(q_stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
             if (sqlite3_step(q_stmt) == SQLITE_ROW) {
-                std::string dir = reinterpret_cast<const char*>(sqlite3_column_text(q_stmt, 0));
-                std::string fname = reinterpret_cast<const char*>(sqlite3_column_text(q_stmt, 1));
+                std::string dir = safe_text(q_stmt, 0);
+                std::string fname = safe_text(q_stmt, 1);
                 std::string full_path = dir + "/" + fname;
                 std::error_code ec;
                 std::filesystem::remove(full_path, ec);
@@ -273,10 +282,17 @@ AppSettings Database::get_settings() {
     }
 
     while (sqlite3_step(stmt) == SQLITE_ROW) {
-        std::string k = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
-        std::string v = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
+        std::string k = safe_text(stmt, 0);
+        std::string v = safe_text(stmt, 1);
         if (k == "default_download_dir" && !v.empty()) s.default_download_dir = v;
-        else if (k == "max_connections") s.max_connections = std::stoi(v);
+        else if (k == "max_connections") {
+            try {
+                int mc = std::stoi(v);
+                if (mc > 0 && mc <= 64) s.max_connections = mc;
+            } catch (...) {
+                s.max_connections = 8;
+            }
+        }
         else if (k == "auto_suggest_folder") s.auto_suggest_folder = (v == "1");
         else if (k == "auto_retry_failed") s.auto_retry_failed = (v == "1");
         else if (k == "auto_remove_completed") s.auto_remove_completed = (v == "1");
@@ -362,10 +378,8 @@ std::vector<StreamSegment> Database::get_segments(const std::string& download_id
         s.start_byte = sqlite3_column_int64(stmt, 1);
         s.end_byte = sqlite3_column_int64(stmt, 2);
         s.downloaded_bytes = sqlite3_column_int64(stmt, 3);
-        const unsigned char* iface = sqlite3_column_text(stmt, 4);
-        if (iface) s.bound_interface = reinterpret_cast<const char*>(iface);
-        const unsigned char* st = sqlite3_column_text(stmt, 5);
-        if (st) s.status = reinterpret_cast<const char*>(st);
+        s.bound_interface = safe_text(stmt, 4);
+        s.status = safe_text(stmt, 5);
         segs.push_back(s);
     }
 

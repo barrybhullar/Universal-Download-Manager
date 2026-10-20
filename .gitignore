@@ -3,4 +3,7 @@ build/
 tests/test_suite
 tests/test_download_bonding
 .DS_Store
+*.dmg
+*.app
+*_original.*
 

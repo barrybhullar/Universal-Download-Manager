@@ -17,11 +17,18 @@
 namespace fs = std::filesystem;
 using namespace turbobond;
 
+static void clean_db_files(const std::string& path) {
+    std::error_code ec;
+    fs::remove(path, ec);
+    fs::remove(path + "-wal", ec);
+    fs::remove(path + "-shm", ec);
+}
+
 // Section 1: Edge-case URL & Category routing
 void test_edge_case_orchestrator() {
     std::cout << "[TEST 1/5] Testing Orchestrator edge cases & category resolution..." << std::endl;
     std::string test_db = "/tmp/udm_audit_orch.sqlite";
-    if (fs::exists(test_db)) fs::remove(test_db);
+    clean_db_files(test_db);
 
     Orchestrator orch(test_db);
     assert(orch.init() == true);
@@ -51,7 +58,7 @@ void test_edge_case_orchestrator() {
 
     orch.delete_download(id1, false);
     orch.delete_download(id3, false);
-    fs::remove(test_db);
+    clean_db_files(test_db);
     std::cout << "[PASS] Orchestrator edge cases passed!\n" << std::endl;
 }
 
@@ -59,7 +66,7 @@ void test_edge_case_orchestrator() {
 void test_database_robustness() {
     std::cout << "[TEST 2/5] Testing Database robustness & concurrent state updates..." << std::endl;
     std::string test_db = "/tmp/udm_audit_db.sqlite";
-    if (fs::exists(test_db)) fs::remove(test_db);
+    clean_db_files(test_db);
 
     Database db(test_db);
     assert(db.init() == true);

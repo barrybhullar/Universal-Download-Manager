@@ -82,7 +82,7 @@ void TorrentEngine::stop() {
         alert_thread_.join();
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     handles_.clear();
     id_to_hash_.clear();
     hash_to_id_.clear();
@@ -150,7 +150,7 @@ std::string TorrentEngine::add_magnet(const std::string& magnet_uri, const std::
     rec.created_at = oss.str();
 
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
         handles_[id] = handle;
         id_to_hash_[id] = hash_str;
         hash_to_id_[hash_str] = id;
@@ -221,7 +221,7 @@ std::string TorrentEngine::add_torrent_file(const std::string& torrent_path, con
     rec.created_at = oss.str();
 
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
         handles_[id] = handle;
         id_to_hash_[id] = hash_str;
         hash_to_id_[hash_str] = id;
@@ -236,12 +236,12 @@ std::string TorrentEngine::add_torrent_file(const std::string& torrent_path, con
 }
 
 bool TorrentEngine::has_torrent(const std::string& id) const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     return handles_.find(id) != handles_.end();
 }
 
 void TorrentEngine::pause(const std::string& id) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = handles_.find(id);
     if (it != handles_.end() && it->second.is_valid()) {
         it->second.unset_flags(lt::torrent_flags::auto_managed);
@@ -255,7 +255,7 @@ void TorrentEngine::pause(const std::string& id) {
 }
 
 void TorrentEngine::resume(const std::string& id) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = handles_.find(id);
     if (it != handles_.end() && it->second.is_valid()) {
         it->second.set_flags(lt::torrent_flags::auto_managed);
@@ -268,7 +268,7 @@ void TorrentEngine::resume(const std::string& id) {
 }
 
 void TorrentEngine::remove(const std::string& id, bool delete_files) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = handles_.find(id);
     if (it != handles_.end()) {
         if (session_ && it->second.is_valid()) {
@@ -288,7 +288,7 @@ void TorrentEngine::remove(const std::string& id, bool delete_files) {
 }
 
 void TorrentEngine::pause_all() {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     for (auto& [id, h] : handles_) {
         if (h.is_valid()) {
             h.unset_flags(lt::torrent_flags::auto_managed);
@@ -303,7 +303,7 @@ void TorrentEngine::pause_all() {
 }
 
 void TorrentEngine::resume_all() {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     for (auto& [id, h] : handles_) {
         if (h.is_valid()) {
             h.set_flags(lt::torrent_flags::auto_managed);
@@ -331,7 +331,7 @@ void TorrentEngine::set_upload_limit(int bytes_per_sec) {
 }
 
 void TorrentEngine::set_torrent_download_limit(const std::string& id, int bytes_per_sec) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = handles_.find(id);
     if (it != handles_.end() && it->second.is_valid()) {
         it->second.set_download_limit(bytes_per_sec);
@@ -339,7 +339,7 @@ void TorrentEngine::set_torrent_download_limit(const std::string& id, int bytes_
 }
 
 void TorrentEngine::set_sequential(const std::string& id, bool sequential) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = handles_.find(id);
     if (it != handles_.end() && it->second.is_valid()) {
         if (sequential) {
@@ -351,7 +351,7 @@ void TorrentEngine::set_sequential(const std::string& id, bool sequential) {
 }
 
 void TorrentEngine::recheck(const std::string& id) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = handles_.find(id);
     if (it != handles_.end() && it->second.is_valid()) {
         it->second.force_recheck();
@@ -371,7 +371,7 @@ std::string TorrentEngine::format_eta(int64_t remaining_bytes, int64_t speed_bps
 }
 
 std::vector<StreamSegment> TorrentEngine::get_segments(const std::string& id) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = handles_.find(id);
     if (it == handles_.end() || !it->second.is_valid()) return {};
 
@@ -398,7 +398,7 @@ std::vector<StreamSegment> TorrentEngine::get_segments(const std::string& id) {
 }
 
 TorrentInfoSummary TorrentEngine::get_summary(const std::string& id) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = handles_.find(id);
     if (it == handles_.end() || !it->second.is_valid()) return {};
 
@@ -447,7 +447,7 @@ void TorrentEngine::apply_network_interfaces(const std::vector<NetworkAdapter>& 
 }
 
 void TorrentEngine::save_resume_data(const std::string& id) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = handles_.find(id);
     if (it != handles_.end() && it->second.is_valid()) {
         it->second.save_resume_data(lt::torrent_handle::save_info_dict);
@@ -469,7 +469,7 @@ void TorrentEngine::alert_loop() {
         for (lt::alert* a : alerts) {
             if (lt::metadata_received_alert* p = lt::alert_cast<lt::metadata_received_alert>(a)) {
                 std::string h = info_hash_to_hex(p->handle.info_hashes());
-                std::lock_guard<std::mutex> lock(mutex_);
+                std::lock_guard<std::recursive_mutex> lock(mutex_);
                 auto it = hash_to_id_.find(h);
                 if (it != hash_to_id_.end()) {
                     std::string id = it->second;
@@ -490,7 +490,7 @@ void TorrentEngine::alert_loop() {
                 std::string h = info_hash_to_hex(p->handle.info_hashes());
                 std::string id;
                 {
-                    std::lock_guard<std::mutex> lock(mutex_);
+                    std::lock_guard<std::recursive_mutex> lock(mutex_);
                     auto it = hash_to_id_.find(h);
                     if (it != hash_to_id_.end()) id = it->second;
                 }
@@ -505,7 +505,7 @@ void TorrentEngine::alert_loop() {
                 }
             } else if (lt::torrent_finished_alert* p = lt::alert_cast<lt::torrent_finished_alert>(a)) {
                 std::string h = info_hash_to_hex(p->handle.info_hashes());
-                std::lock_guard<std::mutex> lock(mutex_);
+                std::lock_guard<std::recursive_mutex> lock(mutex_);
                 auto it = hash_to_id_.find(h);
                 if (it != hash_to_id_.end()) {
                     std::string id = it->second;
@@ -522,38 +522,49 @@ void TorrentEngine::alert_loop() {
             } else if (lt::state_update_alert* p = lt::alert_cast<lt::state_update_alert>(a)) {
                 for (const auto& st : p->status) {
                     std::string h = info_hash_to_hex(st.info_hashes);
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    auto it = hash_to_id_.find(h);
-                    if (it != hash_to_id_.end()) {
-                        std::string id = it->second;
-                        if (records_.find(id) != records_.end()) {
-                            DownloadRecord& rec = records_[id];
-                            rec.downloaded_size = st.total_done;
-                            if (st.total_wanted > 0) rec.total_size = st.total_wanted;
-                            rec.progress = st.progress * 100.0f;
-                            rec.speed_bps = st.download_payload_rate;
-                            int64_t remaining = rec.total_size > rec.downloaded_size ? (rec.total_size - rec.downloaded_size) : 0;
-                            rec.eta = format_eta(remaining, rec.speed_bps);
+                    DownloadRecord rec_copy;
+                    std::vector<StreamSegment> segs_copy;
+                    TorrentProgressCallback cb_copy;
+                    bool should_fire = false;
+                    {
+                        std::lock_guard<std::recursive_mutex> lock(mutex_);
+                        auto it = hash_to_id_.find(h);
+                        if (it != hash_to_id_.end()) {
+                            std::string id = it->second;
+                            if (records_.find(id) != records_.end()) {
+                                DownloadRecord& rec = records_[id];
+                                rec.downloaded_size = st.total_done;
+                                if (st.total_wanted > 0) rec.total_size = st.total_wanted;
+                                rec.progress = st.progress * 100.0f;
+                                rec.speed_bps = st.download_payload_rate;
+                                int64_t remaining = rec.total_size > rec.downloaded_size ? (rec.total_size - rec.downloaded_size) : 0;
+                                rec.eta = format_eta(remaining, rec.speed_bps);
 
-                            if (st.state == lt::torrent_status::seeding || st.state == lt::torrent_status::finished) {
-                                rec.status = "completed";
-                            } else if (st.flags & lt::torrent_flags::paused) {
-                                rec.status = "paused";
-                            } else if (st.state == lt::torrent_status::downloading_metadata) {
-                                rec.status = "metadata";
-                            } else {
-                                rec.status = "downloading";
-                            }
+                                if (st.state == lt::torrent_status::seeding || st.state == lt::torrent_status::finished) {
+                                    rec.status = "completed";
+                                } else if (st.flags & lt::torrent_flags::paused) {
+                                    rec.status = "paused";
+                                } else if (st.state == lt::torrent_status::downloading_metadata) {
+                                    rec.status = "metadata";
+                                } else {
+                                    rec.status = "downloading";
+                                }
 
-                            if (db_) {
-                                db_->update_progress(id, rec.downloaded_size, rec.total_size, rec.progress, rec.speed_bps, rec.status);
-                            }
+                                if (db_) {
+                                    db_->update_progress(id, rec.downloaded_size, rec.total_size, rec.progress, rec.speed_bps, rec.status);
+                                }
 
-                            if (progress_callback_) {
-                                std::vector<StreamSegment> segs = get_segments(id);
-                                progress_callback_(rec, segs);
+                                if (progress_callback_) {
+                                    cb_copy = progress_callback_;
+                                    rec_copy = rec;
+                                    segs_copy = get_segments(id);
+                                    should_fire = true;
+                                }
                             }
                         }
+                    }
+                    if (should_fire && cb_copy) {
+                        cb_copy(rec_copy, segs_copy);
                     }
                 }
             }

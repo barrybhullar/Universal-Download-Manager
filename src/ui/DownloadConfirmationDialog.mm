@@ -19,7 +19,7 @@ static inline NSString* toNSString(const std::string& str) {
     return ns ? ns : @"";
 }
 
-@interface DownloadConfirmationDialog () <NSTextFieldDelegate>
+@interface DownloadConfirmationDialog () <NSTextFieldDelegate, NSWindowDelegate>
 @end
 
 @implementation DownloadConfirmationDialog {
@@ -134,15 +134,18 @@ static inline NSString* toNSString(const std::string& str) {
         [window center];
         [window setLevel:NSFloatingWindowLevel];
         window.releasedWhenClosed = NO;
+        window.delegate = self;
 
         [self setupUI:window detectedCategory:detectedCat];
         [window orderFrontRegardless];
 
+        __weak DownloadConfirmationDialog* weakSelf = self;
         _pollTimer = [NSTimer scheduledTimerWithTimeInterval:0.25
-                                                      target:self
-                                                    selector:@selector(pollTaskStatus)
-                                                    userInfo:nil
-                                                     repeats:YES];
+                                                     repeats:YES
+                                                       block:^(NSTimer * _Nonnull timer) {
+            (void)timer;
+            [weakSelf pollTaskStatus];
+        }];
         [[NSRunLoop currentRunLoop] addTimer:_pollTimer forMode:NSRunLoopCommonModes];
         [self pollTaskStatus];
     }
@@ -342,6 +345,15 @@ static inline NSString* toNSString(const std::string& str) {
     }
 }
 
+- (void)windowWillClose:(NSNotification *)notification {
+    (void)notification;
+    [self stopTimer];
+    if (_orchestrator && !_downloadId.empty()) {
+        _orchestrator->discard_download(_downloadId);
+        _downloadId.clear();
+    }
+}
+
 - (void)onStartClicked {
     [self stopTimer];
     std::string finalName = toCppString(_filenameField.stringValue);
@@ -360,6 +372,7 @@ static inline NSString* toNSString(const std::string& str) {
     }
 
     NSString* dlId = toNSString(_downloadId);
+    _downloadId.clear();
     [self close];
 
     if (_delegate && [_delegate respondsToSelector:@selector(downloadDidStartWithId:)]) {
@@ -385,6 +398,7 @@ static inline NSString* toNSString(const std::string& str) {
     }
 
     NSString* dlId = toNSString(_downloadId);
+    _downloadId.clear();
     [self close];
 
     if (_delegate && [_delegate respondsToSelector:@selector(downloadDidSaveLaterWithId:)]) {
@@ -399,6 +413,7 @@ static inline NSString* toNSString(const std::string& str) {
     }
 
     NSString* dlId = toNSString(_downloadId);
+    _downloadId.clear();
     [self close];
 
     if (_delegate && [_delegate respondsToSelector:@selector(downloadDidCancelWithId:)]) {

@@ -98,7 +98,7 @@
 
 @end
 
-@interface PopoutDownloader () <NSTableViewDataSource, NSTableViewDelegate>
+@interface PopoutDownloader () <NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate>
 @end
 
 @implementation PopoutDownloader {
@@ -142,6 +142,7 @@
 
     self = [super initWithWindow:window];
     if (self) {
+        window.delegate = self;
         _downloadId = downloadId;
         _orchestrator = orchestrator;
         _detailsExpanded = NO;
@@ -375,10 +376,27 @@
 }
 
 - (void)startTimer {
-    _timer = [NSTimer scheduledTimerWithTimeInterval:0.3 repeats:YES block:^(NSTimer * _Nonnull timer) {
+    __weak PopoutDownloader* weakSelf = self;
+    _timer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer * _Nonnull timer) {
         (void)timer;
-        [self updateProgress];
+        [weakSelf updateProgress];
     }];
+}
+
+- (void)stopTimer {
+    if (_timer) {
+        [_timer invalidate];
+        _timer = nil;
+    }
+}
+
+- (void)windowWillClose:(NSNotification *)notification {
+    (void)notification;
+    [self stopTimer];
+}
+
+- (void)dealloc {
+    [self stopTimer];
 }
 
 - (void)updateProgress {

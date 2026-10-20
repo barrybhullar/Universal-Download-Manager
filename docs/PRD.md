@@ -1,10 +1,10 @@
-# Product Requirements Document (PRD) — TurboBond C++
+# Product Requirements Document (PRD) — Universal Download Manager (UDM)
 
 ## 1. Executive Summary
-**TurboBond C++** is an ultra-high-speed, native macOS network-aggregating download manager rebuilt entirely in **Modern C++ (C++20)** and **Apple AppKit/Cocoa**. It binds multiple physical network interfaces (`en7` Gigabit Ethernet + `en0` Wi-Fi) simultaneously, dynamically segments HTTP/HTTPS files into parallel multi-threaded chunks, and interfaces with Brave/Chrome browser extensions via an embedded HTTP REST bridge on port `41785`.
+**Universal Download Manager (UDM)** is an ultra-high-speed, native macOS network-aggregating download manager rebuilt entirely in **Modern C++ (C++20)** and **Apple AppKit/Cocoa**. It binds multiple physical network interfaces (`en7` Gigabit Ethernet + `en0` Wi-Fi) simultaneously, dynamically segments HTTP/HTTPS files into parallel multi-threaded chunks, and interfaces with Brave/Chrome browser extensions via an embedded HTTP REST bridge on port `41785`.
 
-## 2. Core Problem & Value Proposition
-Standard downloaders (and browser built-in downloads) use a single TCP connection over a single network card. TurboBond C++ utilizes socket-level binding (`IP_BOUNDIF` / `SO_BINDTODEVICE`) to saturate all available network adapters in parallel while consuming less than 20MB of RAM with zero webview overhead.
+### Problem Statement
+Standard downloaders (and browser built-in downloads) use a single TCP connection over a single network card. Universal Download Manager utilizes socket-level binding (`IP_BOUNDIF` / `SO_BINDTODEVICE`) to saturate all available network adapters in parallel while consuming less than 20MB of RAM with zero webview overhead.
 
 ## 3. Target User & Platform
 * **Platform:** macOS 14.0+ (Apple Silicon arm64)

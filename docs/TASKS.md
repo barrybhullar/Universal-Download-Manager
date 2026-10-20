@@ -1,4 +1,4 @@
-# TurboBond Tasks Checklist
+# Universal Download Manager (UDM) Tasks Checklist
 
 - [x] Remove all mentions of "C++" from the UI, titles, headers, database path, and bridge metadata.
 - [x] Clean up conflicting apps, background processes, and obsolete directories.
@@ -15,3 +15,12 @@
 - [x] Implement Connection Streams Table with columns `N.`, `Downloaded`, and `Info` (`Receiving data... (en0/en7)`).
 - [x] Synchronize Browser Extension with outside-video top-right IDM button and native dropdown format list matching Screenshot 5 (`Download all`, `1. ... 1080p`, `2. ... 720p`, `3. ... 540p`, `4. ... 360p`).
 - [x] Test end-to-end download flow and verify build with 0 errors.
+- [x] Industry Standard: Native Audio Chime ("Glass") and Notification Banners upon download completion.
+- [x] Industry Standard: Full Right-Click Context Menu ("Restart / Redownload", "Copy Download URL", "Copy File Path", "Properties...", "Open", "Open Folder", "Delete").
+- [x] Industry Standard: Double-Click Action (Opens downloaded file if complete on disk; opens Download Status Popout if downloading or incomplete).
+- [x] Industry Standard: Functional Site Grabber (Asynchronous crawler for web media with multi-format pattern extraction and batch download queuing).
+- [x] Industry Standard: Functional Queue Scheduler (Automated background queue manager checking configured start/stop times).
+- [x] Robustness: SQLite NULL pointer safety and WAL/DELETE mode disk I/O fallback.
+- [x] Robustness: Path Traversal defense in ExtensionBridge and secure parameter sanitization.
+- [x] Robustness: Libcurl segment cancellation deadlock fixes and range-support safety checks.
+- [x] Memory & Lifecycle: NSTimer retain cycle prevention and window close invalidation.
