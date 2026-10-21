@@ -620,6 +620,9 @@
                 }
 
                 const isYouTubePage = window.location.hostname.includes('youtube.com') || window.location.hostname.includes('youtu.be');
+                const streamingDomains = ['youtube.com', 'youtu.be', 'vimeo.com', 'dailymotion.com', 'twitch.tv', 'tiktok.com', 'twitter.com', 'x.com', 'instagram.com', 'facebook.com', 'fb.watch', 'soundcloud.com', 'bilibili.com', 'rumble.com', 'kick.com', 'reddit.com', 'streamable.com'];
+                const isStreamingPage = streamingDomains.some(d => window.location.hostname.includes(d));
+
                 if (isYouTubePage) {
                     try {
                         const u = new URL(window.location.href);
@@ -630,6 +633,11 @@
                             url = window.location.href.split('&')[0];
                         }
                     } catch (_) {
+                        url = window.location.href;
+                    }
+                } else if (isStreamingPage) {
+                    // For streaming services, ensure clean page URL is sent if detected stream is a blob or fragment
+                    if (!url || url.startsWith('blob:') || url.startsWith('data:')) {
                         url = window.location.href;
                     }
                 } else if (!url || url.startsWith('blob:') || url.startsWith('data:')) {
@@ -651,6 +659,7 @@
                 chrome.runtime.sendMessage({
                     action: 'sendDownload',
                     url: url,
+                    pageUrl: window.location.href,
                     filename: formattedFilename,
                     sizeBytes: sizeBytes
                 }, (res) => {

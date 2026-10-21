@@ -237,9 +237,31 @@ void ExtensionBridge::handle_client(int client_fd) {
         std::string filename = std::filesystem::path(raw_filename).filename().string();
         std::string page_url = extract_json_val(body, "pageUrl");
         if (page_url.empty()) page_url = extract_json_val(body, "referer");
-        if (url.find("googlevideo.com") != std::string::npos && !page_url.empty() &&
-            (page_url.find("youtube.com") != std::string::npos || page_url.find("youtu.be") != std::string::npos)) {
-            url = page_url;
+        
+        if (!page_url.empty()) {
+            std::string lower_page = page_url;
+            for (auto& c : lower_page) c = std::tolower(c);
+            auto settings = orchestrator_->get_settings();
+            std::stringstream ss(settings.streaming_domains);
+            std::string d;
+            bool is_streaming_site = false;
+            while (std::getline(ss, d, ',')) {
+                while (!d.empty() && std::isspace(static_cast<unsigned char>(d.front()))) d.erase(d.begin());
+                while (!d.empty() && std::isspace(static_cast<unsigned char>(d.back()))) d.pop_back();
+                for (auto& c : d) c = std::tolower(c);
+                if (!d.empty() && lower_page.find(d) != std::string::npos) {
+                    is_streaming_site = true;
+                    break;
+                }
+            }
+            if (is_streaming_site && (url.find("googlevideo.com") != std::string::npos ||
+                                      url.find("videoplayback") != std::string::npos ||
+                                      url.find(".m3u8") != std::string::npos ||
+                                      url.find(".mpd") != std::string::npos ||
+                                      url.rfind("blob:", 0) == 0 ||
+                                      url.empty())) {
+                url = page_url;
+            }
         }
 
         int64_t size_bytes = extract_json_num(body, "sizeBytes");

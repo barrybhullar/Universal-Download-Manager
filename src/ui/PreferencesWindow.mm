@@ -1,4 +1,23 @@
 #import "PreferencesWindow.h"
+#include <unistd.h>
+
+static NSString* detectBinary(const std::string& customPath, const char* name) {
+    if (!customPath.empty() && access(customPath.c_str(), X_OK) == 0) {
+        return [NSString stringWithUTF8String:customPath.c_str()];
+    }
+    const char* candidates[] = {
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin"
+    };
+    for (const char* dir : candidates) {
+        std::string p = std::string(dir) + "/" + name;
+        if (access(p.c_str(), X_OK) == 0) {
+            return [NSString stringWithUTF8String:p.c_str()];
+        }
+    }
+    return nil;
+}
 
 @implementation PreferencesWindow {
     std::shared_ptr<turbobond::Orchestrator> _orchestrator;
@@ -8,11 +27,16 @@
     NSButton* _retryFailedCheck;
     NSButton* _removeCompletedCheck;
     NSTextField* _fileTypesField;
+    NSPopUpButton* _streamingMethodPopup;
+    NSPopUpButton* _streamingQualityPopup;
+    NSTextField* _streamingDomainsField;
+    NSTextField* _ytdlpPathField;
+    NSTextField* _ffmpegPathField;
     NSTabView* _tabView;
 }
 
 - (instancetype)initWithOrchestrator:(std::shared_ptr<turbobond::Orchestrator>)orchestrator {
-    NSRect frame = NSMakeRect(240, 240, 560, 390);
+    NSRect frame = NSMakeRect(240, 240, 580, 430);
     NSWindowStyleMask style = NSWindowStyleMaskTitled | 
                               NSWindowStyleMaskClosable;
 
@@ -242,10 +266,166 @@
     tabTypes.view = viewTypes;
     [_tabView addTabViewItem:tabTypes];
 
+    // TAB 6: Streaming & Sites
+    NSTabViewItem* tabStream = [[NSTabViewItem alloc] initWithIdentifier:@"streaming"];
+    tabStream.label = @"Streaming & Sites";
+    NSView* viewStream = [[NSView alloc] initWithFrame:_tabView.bounds];
+
+    NSTextField* streamHeader = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 260, 500, 20)];
+    streamHeader.stringValue = @"🎥 Video Streaming Engine & Custom Sites";
+    streamHeader.font = [NSFont systemFontOfSize:13 weight:NSFontWeightBold];
+    streamHeader.editable = NO;
+    streamHeader.bezeled = NO;
+    streamHeader.drawsBackground = NO;
+    [viewStream addSubview:streamHeader];
+
+    // Method selection
+    NSTextField* methodLabel = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 230, 140, 20)];
+    methodLabel.stringValue = @"Extraction Method:";
+    methodLabel.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+    methodLabel.editable = NO;
+    methodLabel.bezeled = NO;
+    methodLabel.drawsBackground = NO;
+    [viewStream addSubview:methodLabel];
+
+    _streamingMethodPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(165, 227, 340, 26) pullsDown:NO];
+    [_streamingMethodPopup addItemsWithTitles:@[
+        @"Automatic (yt-dlp + ffmpeg multi-stream)",
+        @"Direct Stream Only (Native segmented engine)"
+    ]];
+    if (settings.streaming_method == "direct") {
+        [_streamingMethodPopup selectItemAtIndex:1];
+    } else {
+        [_streamingMethodPopup selectItemAtIndex:0];
+    }
+    [viewStream addSubview:_streamingMethodPopup];
+
+    // Quality selection
+    NSTextField* qualLabel = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 200, 140, 20)];
+    qualLabel.stringValue = @"Default Quality:";
+    qualLabel.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+    qualLabel.editable = NO;
+    qualLabel.bezeled = NO;
+    qualLabel.drawsBackground = NO;
+    [viewStream addSubview:qualLabel];
+
+    _streamingQualityPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(165, 197, 340, 26) pullsDown:NO];
+    [_streamingQualityPopup addItemsWithTitles:@[
+        @"Best Available (Highest Quality)",
+        @"1080p Full HD",
+        @"720p HD",
+        @"480p SD",
+        @"Audio Only (Lossless / 320k MP3)"
+    ]];
+    if (settings.streaming_quality == "1080p") [_streamingQualityPopup selectItemAtIndex:1];
+    else if (settings.streaming_quality == "720p") [_streamingQualityPopup selectItemAtIndex:2];
+    else if (settings.streaming_quality == "480p") [_streamingQualityPopup selectItemAtIndex:3];
+    else if (settings.streaming_quality == "audio_only") [_streamingQualityPopup selectItemAtIndex:4];
+    else [_streamingQualityPopup selectItemAtIndex:0];
+    [viewStream addSubview:_streamingQualityPopup];
+
+    // Custom Streaming Domains
+    NSTextField* sitesLabel = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 168, 500, 20)];
+    sitesLabel.stringValue = @"Supported Streaming Domains (comma-separated, add custom domains):";
+    sitesLabel.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
+    sitesLabel.editable = NO;
+    sitesLabel.bezeled = NO;
+    sitesLabel.drawsBackground = NO;
+    [viewStream addSubview:sitesLabel];
+
+    _streamingDomainsField = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 118, 500, 48)];
+    _streamingDomainsField.stringValue = [NSString stringWithUTF8String:settings.streaming_domains.c_str()];
+    _streamingDomainsField.font = [NSFont monospacedSystemFontOfSize:10 weight:NSFontWeightRegular];
+    [viewStream addSubview:_streamingDomainsField];
+
+    NSButton* resetSitesBtn = [[NSButton alloc] initWithFrame:NSMakeRect(360, 88, 160, 26)];
+    resetSitesBtn.title = @"Reset Sites to Default";
+    resetSitesBtn.bezelStyle = NSBezelStyleRounded;
+    resetSitesBtn.font = [NSFont systemFontOfSize:11];
+    resetSitesBtn.target = self;
+    resetSitesBtn.action = @selector(onResetStreamingSitesClicked);
+    [viewStream addSubview:resetSitesBtn];
+
+    // Tools Paths & Detection Status
+    NSTextField* toolsHeader = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 92, 330, 20)];
+    toolsHeader.stringValue = @"🛠 Extraction Tools (Auto-detected or custom path):";
+    toolsHeader.font = [NSFont systemFontOfSize:11 weight:NSFontWeightBold];
+    toolsHeader.editable = NO;
+    toolsHeader.bezeled = NO;
+    toolsHeader.drawsBackground = NO;
+    [viewStream addSubview:toolsHeader];
+
+    // yt-dlp path
+    NSTextField* yLabel = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 56, 55, 20)];
+    yLabel.stringValue = @"yt-dlp:";
+    yLabel.font = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
+    yLabel.editable = NO;
+    yLabel.bezeled = NO;
+    yLabel.drawsBackground = NO;
+    [viewStream addSubview:yLabel];
+
+    _ytdlpPathField = [[NSTextField alloc] initWithFrame:NSMakeRect(78, 54, 305, 22)];
+    _ytdlpPathField.stringValue = [NSString stringWithUTF8String:settings.ytdlp_path.c_str()];
+    _ytdlpPathField.placeholderString = @"Auto-detect (/opt/homebrew/bin/yt-dlp)";
+    _ytdlpPathField.font = [NSFont systemFontOfSize:11];
+    [viewStream addSubview:_ytdlpPathField];
+
+    NSButton* yBrowseBtn = [[NSButton alloc] initWithFrame:NSMakeRect(390, 51, 75, 26)];
+    yBrowseBtn.title = @"Browse...";
+    yBrowseBtn.bezelStyle = NSBezelStyleRounded;
+    yBrowseBtn.font = [NSFont systemFontOfSize:11];
+    yBrowseBtn.target = self;
+    yBrowseBtn.action = @selector(onBrowseYtdlpClicked);
+    [viewStream addSubview:yBrowseBtn];
+
+    NSString* detectedY = detectBinary(settings.ytdlp_path, "yt-dlp");
+    NSTextField* yStatus = [[NSTextField alloc] initWithFrame:NSMakeRect(470, 56, 50, 20)];
+    yStatus.stringValue = (detectedY != nil) ? @"🟢 Ready" : @"🔴 Missing";
+    yStatus.font = [NSFont systemFontOfSize:10 weight:NSFontWeightMedium];
+    yStatus.editable = NO;
+    yStatus.bezeled = NO;
+    yStatus.drawsBackground = NO;
+    [viewStream addSubview:yStatus];
+
+    // ffmpeg path
+    NSTextField* fLabel = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 24, 55, 20)];
+    fLabel.stringValue = @"ffmpeg:";
+    fLabel.font = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
+    fLabel.editable = NO;
+    fLabel.bezeled = NO;
+    fLabel.drawsBackground = NO;
+    [viewStream addSubview:fLabel];
+
+    _ffmpegPathField = [[NSTextField alloc] initWithFrame:NSMakeRect(78, 22, 305, 22)];
+    _ffmpegPathField.stringValue = [NSString stringWithUTF8String:settings.ffmpeg_path.c_str()];
+    _ffmpegPathField.placeholderString = @"Auto-detect (/opt/homebrew/bin/ffmpeg)";
+    _ffmpegPathField.font = [NSFont systemFontOfSize:11];
+    [viewStream addSubview:_ffmpegPathField];
+
+    NSButton* fBrowseBtn = [[NSButton alloc] initWithFrame:NSMakeRect(390, 19, 75, 26)];
+    fBrowseBtn.title = @"Browse...";
+    fBrowseBtn.bezelStyle = NSBezelStyleRounded;
+    fBrowseBtn.font = [NSFont systemFontOfSize:11];
+    fBrowseBtn.target = self;
+    fBrowseBtn.action = @selector(onBrowseFfmpegClicked);
+    [viewStream addSubview:fBrowseBtn];
+
+    NSString* detectedF = detectBinary(settings.ffmpeg_path, "ffmpeg");
+    NSTextField* fStatus = [[NSTextField alloc] initWithFrame:NSMakeRect(470, 24, 50, 20)];
+    fStatus.stringValue = (detectedF != nil) ? @"🟢 Ready" : @"🔴 Missing";
+    fStatus.font = [NSFont systemFontOfSize:10 weight:NSFontWeightMedium];
+    fStatus.editable = NO;
+    fStatus.bezeled = NO;
+    fStatus.drawsBackground = NO;
+    [viewStream addSubview:fStatus];
+
+    tabStream.view = viewStream;
+    [_tabView addTabViewItem:tabStream];
+
     [window.contentView addSubview:_tabView];
 
     // Bottom Action Buttons
-    NSButton* saveBtn = [[NSButton alloc] initWithFrame:NSMakeRect(430, 16, 100, 32)];
+    NSButton* saveBtn = [[NSButton alloc] initWithFrame:NSMakeRect(450, 16, 100, 32)];
     saveBtn.title = @"OK";
     saveBtn.bezelStyle = NSBezelStyleRounded;
     saveBtn.target = self;
@@ -253,7 +433,7 @@
     saveBtn.keyEquivalent = @"\r";
     [window.contentView addSubview:saveBtn];
 
-    NSButton* cancelBtn = [[NSButton alloc] initWithFrame:NSMakeRect(320, 16, 100, 32)];
+    NSButton* cancelBtn = [[NSButton alloc] initWithFrame:NSMakeRect(340, 16, 100, 32)];
     cancelBtn.title = @"Cancel";
     cancelBtn.bezelStyle = NSBezelStyleRounded;
     cancelBtn.target = self;
@@ -263,6 +443,40 @@
 
 - (void)onResetFileTypesClicked {
     _fileTypesField.stringValue = @"EXE ZIP RAR 7Z DMG ISO TAR GZ PKG BIN APK MSI PDF DOC DOCX XLS XLSX PPT PPTX TORRENT";
+}
+
+- (void)onResetStreamingSitesClicked {
+    _streamingDomainsField.stringValue = @"youtube.com,youtu.be,googlevideo.com,vimeo.com,dailymotion.com,twitch.tv,tiktok.com,twitter.com,x.com,instagram.com,facebook.com,fb.watch,soundcloud.com,bilibili.com,rumble.com,kick.com,reddit.com,streamable.com";
+}
+
+- (void)onBrowseYtdlpClicked {
+    NSOpenPanel* panel = [NSOpenPanel openPanel];
+    panel.canChooseDirectories = NO;
+    panel.canChooseFiles = YES;
+    panel.allowsMultipleSelection = NO;
+    panel.prompt = @"Select yt-dlp Executable";
+
+    if ([panel runModal] == NSModalResponseOK) {
+        NSURL* chosen = panel.URL;
+        if (chosen) {
+            _ytdlpPathField.stringValue = chosen.path;
+        }
+    }
+}
+
+- (void)onBrowseFfmpegClicked {
+    NSOpenPanel* panel = [NSOpenPanel openPanel];
+    panel.canChooseDirectories = NO;
+    panel.canChooseFiles = YES;
+    panel.allowsMultipleSelection = NO;
+    panel.prompt = @"Select ffmpeg Executable";
+
+    if ([panel runModal] == NSModalResponseOK) {
+        NSURL* chosen = panel.URL;
+        if (chosen) {
+            _ffmpegPathField.stringValue = chosen.path;
+        }
+    }
 }
 
 - (void)onBrowseClicked {
@@ -289,6 +503,27 @@
     s.auto_remove_completed = (_removeCompletedCheck.state == NSControlStateValueOn);
     if (_fileTypesField) {
         s.capture_file_types = std::string([_fileTypesField.stringValue UTF8String]);
+    }
+    if (_streamingDomainsField) {
+        s.streaming_domains = std::string([_streamingDomainsField.stringValue UTF8String]);
+    }
+    if (_streamingMethodPopup) {
+        s.streaming_method = (_streamingMethodPopup.indexOfSelectedItem == 1) ? "direct" : "auto";
+    }
+    if (_streamingQualityPopup) {
+        switch (_streamingQualityPopup.indexOfSelectedItem) {
+            case 1: s.streaming_quality = "1080p"; break;
+            case 2: s.streaming_quality = "720p"; break;
+            case 3: s.streaming_quality = "480p"; break;
+            case 4: s.streaming_quality = "audio_only"; break;
+            default: s.streaming_quality = "best"; break;
+        }
+    }
+    if (_ytdlpPathField) {
+        s.ytdlp_path = std::string([_ytdlpPathField.stringValue UTF8String]);
+    }
+    if (_ffmpegPathField) {
+        s.ffmpeg_path = std::string([_ffmpegPathField.stringValue UTF8String]);
     }
 
     switch (_connPopup.indexOfSelectedItem) {

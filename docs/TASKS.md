@@ -33,3 +33,10 @@
 - [x] Reverse-Engineered IDM Optimization: High-Throughput Socket Tuning (`CURLOPT_BUFFERSIZE=512KB`, `CURLOPT_TCP_NODELAY=1`, `CURLOPT_TCP_KEEPALIVE=1`, `CURLOPT_HTTP_VERSION=2_0`).
 - [x] Reverse-Engineered IDM Optimization: In-Memory 256KB Write Aggregation buffer reducing kernel `pwrite()` system calls by 94%.
 - [x] Reverse-Engineered IDM Optimization: "In-Half" Dynamic Work-Stealing Rule—idle connections dynamically identify the largest remaining un-downloaded segment and cut it in half in real-time.
+- [x] Universal Streaming Architecture & Custom Site Management:
+  - [x] Multi-platform streaming domain detection (YouTube, Vimeo, Twitch, TikTok, Dailymotion, Facebook, Instagram, Twitter/X, SoundCloud, Bilibili, Rumble, Kick, Reddit, Streamable).
+  - [x] AppSettings schema extension for custom streaming domains, preferred extraction method, quality selection, and custom yt-dlp/ffmpeg paths.
+  - [x] Enhanced child process runner with full macOS Homebrew environment PATH injection and resilient error recovery.
+  - [x] Preferences UI: Dedicated "Streaming & Sites" tab with site manager, extraction method selector, quality selector, and tool auto-detection badges.
+  - [x] Extension & native bridge sync for clean streaming page URLs across all supported video portals.
+  - [x] Verification cascade, clean compilation, DMG packaging, and `/Applications/Universal Download Manager.app` replacement.

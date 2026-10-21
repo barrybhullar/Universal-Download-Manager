@@ -259,9 +259,47 @@ static size_t probe_header_cb(char* buffer, size_t size, size_t nitems, void* us
     return total;
 }
 
+bool DownloadTask::is_streaming_url(const std::string& url, const turbobond::AppSettings& settings) const {
+    if (url.empty()) return false;
+    std::string lower_u = url;
+    for (auto& c : lower_u) c = std::tolower(c);
+
+    // Common streaming indicators and video host patterns
+    if (lower_u.find("googlevideo.com") != std::string::npos ||
+        lower_u.find("youtube.com") != std::string::npos ||
+        lower_u.find("youtu.be") != std::string::npos ||
+        lower_u.find("videoplayback") != std::string::npos ||
+        lower_u.find(".m3u8") != std::string::npos ||
+        lower_u.find(".mpd") != std::string::npos) {
+        return true;
+    }
+
+    // Check user-configured streaming domains
+    std::string domains = settings.streaming_domains;
+    std::stringstream ss(domains);
+    std::string domain;
+    while (std::getline(ss, domain, ',')) {
+        while (!domain.empty() && std::isspace(static_cast<unsigned char>(domain.front()))) domain.erase(domain.begin());
+        while (!domain.empty() && std::isspace(static_cast<unsigned char>(domain.back()))) domain.pop_back();
+        for (auto& c : domain) c = std::tolower(c);
+        if (!domain.empty() && lower_u.find(domain) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool DownloadTask::probe_remote_file() {
     if (!is_running_ || is_paused_) {
         return false;
+    }
+
+    turbobond::AppSettings settings;
+    if (db_) settings = db_->get_settings();
+
+    // If it's a recognized streaming URL and extraction is not set to direct stream, yt-dlp will handle probe
+    if (is_streaming_url(record_.source_url, settings) && settings.streaming_method != "direct") {
+        return (record_.total_size > 0);
     }
 
     // If total_size was already provided (e.g. from browser extension or clen param), trust it!
@@ -285,8 +323,7 @@ bool DownloadTask::probe_remote_file() {
         } catch (...) {}
     }
 
-    if (record_.source_url.find("youtube.com") != std::string::npos || 
-        record_.source_url.find("youtu.be") != std::string::npos) {
+    if (is_streaming_url(record_.source_url, settings)) {
         return (record_.total_size > 0);
     }
 
@@ -396,10 +433,11 @@ bool DownloadTask::probe_remote_file() {
 void DownloadTask::run() {
     try {
         record_.status = "downloading";
-        bool is_youtube = (record_.source_url.find("youtube.com") != std::string::npos ||
-                           record_.source_url.find("youtu.be") != std::string::npos ||
-                           record_.source_url.find("googlevideo.com") != std::string::npos);
-        if (is_youtube) {
+        turbobond::AppSettings settings;
+        if (db_) settings = db_->get_settings();
+
+        bool is_stream = is_streaming_url(record_.source_url, settings);
+        if (is_stream && settings.streaming_method != "direct") {
             run_ytdlp();
             return;
         }
@@ -804,17 +842,25 @@ void DownloadTask::run_ytdlp() {
         std::filesystem::create_directories(record_.destination_dir);
     } catch (...) {}
 
+    turbobond::AppSettings settings;
+    if (db_) settings = db_->get_settings();
+
     std::string ytdlp_path = "";
-    const char* candidates[] = {
-        "/opt/homebrew/bin/yt-dlp",
-        "/usr/local/bin/yt-dlp",
-        "/usr/bin/yt-dlp",
-        "yt-dlp"
-    };
-    for (const char* c : candidates) {
-        if (access(c, X_OK) == 0) {
-            ytdlp_path = c;
-            break;
+    if (!settings.ytdlp_path.empty() && access(settings.ytdlp_path.c_str(), X_OK) == 0) {
+        ytdlp_path = settings.ytdlp_path;
+    }
+    if (ytdlp_path.empty()) {
+        const char* candidates[] = {
+            "/opt/homebrew/bin/yt-dlp",
+            "/usr/local/bin/yt-dlp",
+            "/usr/bin/yt-dlp",
+            "yt-dlp"
+        };
+        for (const char* c : candidates) {
+            if (access(c, X_OK) == 0) {
+                ytdlp_path = c;
+                break;
+            }
         }
     }
     if (ytdlp_path.empty()) {
@@ -822,17 +868,31 @@ void DownloadTask::run_ytdlp() {
     }
 
     std::string ffmpeg_path = "";
-    const char* ffmpeg_candidates[] = {
-        "/opt/homebrew/bin/ffmpeg",
-        "/usr/local/bin/ffmpeg",
-        "/usr/bin/ffmpeg",
-        "ffmpeg"
-    };
-    for (const char* c : ffmpeg_candidates) {
-        if (access(c, X_OK) == 0) {
-            ffmpeg_path = c;
-            break;
+    if (!settings.ffmpeg_path.empty() && access(settings.ffmpeg_path.c_str(), X_OK) == 0) {
+        ffmpeg_path = settings.ffmpeg_path;
+    }
+    if (ffmpeg_path.empty()) {
+        const char* ffmpeg_candidates[] = {
+            "/opt/homebrew/bin/ffmpeg",
+            "/usr/local/bin/ffmpeg",
+            "/usr/bin/ffmpeg",
+            "ffmpeg"
+        };
+        for (const char* c : ffmpeg_candidates) {
+            if (access(c, X_OK) == 0) {
+                ffmpeg_path = c;
+                break;
+            }
         }
+    }
+
+    if (access(ytdlp_path.c_str(), X_OK) != 0 && ytdlp_path != "yt-dlp") {
+        std::cerr << "[UDM] yt-dlp executable not found at: " << ytdlp_path << std::endl;
+        record_.status = "error";
+        if (db_) db_->update_progress(record_.id, 0, record_.total_size, 0, 0, "error");
+        if (progress_callback_) progress_callback_(record_, segments_);
+        is_running_ = false;
+        return;
     }
 
     std::string fn_lower = record_.filename;
@@ -843,7 +903,9 @@ void DownloadTask::run_ytdlp() {
         ext = fn_lower.substr(dot_pos + 1);
     }
 
-    bool is_audio_only = (ext == "wav" || ext == "mp3" || ext == "m4a" || ext == "flac" || fn_lower.find("lossless") != std::string::npos);
+    bool is_audio_only = (ext == "wav" || ext == "mp3" || ext == "m4a" || ext == "flac" || 
+                          fn_lower.find("lossless") != std::string::npos ||
+                          settings.streaming_quality == "audio_only");
 
     std::vector<std::string> args;
     args.push_back(ytdlp_path);
@@ -856,8 +918,10 @@ void DownloadTask::run_ytdlp() {
     args.push_back("DOWNLOAD_PROGRESS:%(progress.downloaded_bytes)s:%(progress.total_bytes)s:%(progress.speed)s:%(progress.eta)s:%(progress.filename)s");
     args.push_back("--no-playlist");
     args.push_back("--no-cookies");
+    args.push_back("--no-mtime");
+    int num_streams = (settings.max_connections > 0) ? settings.max_connections : 16;
     args.push_back("-N");
-    args.push_back("24");
+    args.push_back(std::to_string(num_streams));
     args.push_back("--buffer-size");
     args.push_back("16M");
 
@@ -885,6 +949,12 @@ void DownloadTask::run_ytdlp() {
         else if (fn_lower.find("720p") != std::string::npos) max_h = 720;
         else if (fn_lower.find("480p") != std::string::npos) max_h = 480;
         else if (fn_lower.find("360p") != std::string::npos) max_h = 360;
+
+        if (max_h == 0) {
+            if (settings.streaming_quality == "1080p") max_h = 1080;
+            else if (settings.streaming_quality == "720p") max_h = 720;
+            else if (settings.streaming_quality == "480p") max_h = 480;
+        }
 
         args.push_back("-f");
         if (max_h > 0) {
@@ -970,8 +1040,21 @@ void DownloadTask::run_ytdlp() {
     }
 
     if (pid == 0) {
-        // Child process
-        setenv("PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", 1);
+        // Child process: inject complete environment PATH so child tools (ffmpeg, python3, deno) can be found
+        std::string full_path = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+        if (!ffmpeg_path.empty()) {
+            std::filesystem::path fp(ffmpeg_path);
+            if (fp.has_parent_path()) {
+                full_path = fp.parent_path().string() + ":" + full_path;
+            }
+        }
+        if (!ytdlp_path.empty()) {
+            std::filesystem::path yp(ytdlp_path);
+            if (yp.has_parent_path()) {
+                full_path = yp.parent_path().string() + ":" + full_path;
+            }
+        }
+        setenv("PATH", full_path.c_str(), 1);
         close(pipe_fd[0]);
         dup2(pipe_fd[1], STDOUT_FILENO);
         dup2(pipe_fd[1], STDERR_FILENO);

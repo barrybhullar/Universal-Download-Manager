@@ -297,6 +297,11 @@ AppSettings Database::get_settings() {
         else if (k == "auto_retry_failed") s.auto_retry_failed = (v == "1");
         else if (k == "auto_remove_completed") s.auto_remove_completed = (v == "1");
         else if (k == "capture_file_types" && !v.empty()) s.capture_file_types = v;
+        else if (k == "streaming_domains" && !v.empty()) s.streaming_domains = v;
+        else if (k == "streaming_method" && !v.empty()) s.streaming_method = v;
+        else if (k == "streaming_quality" && !v.empty()) s.streaming_quality = v;
+        else if (k == "ytdlp_path") s.ytdlp_path = v;
+        else if (k == "ffmpeg_path") s.ffmpeg_path = v;
     }
 
     sqlite3_finalize(stmt);
@@ -324,6 +329,11 @@ bool Database::save_settings(const AppSettings& settings) {
     set_val("auto_retry_failed", settings.auto_retry_failed ? "1" : "0");
     set_val("auto_remove_completed", settings.auto_remove_completed ? "1" : "0");
     set_val("capture_file_types", settings.capture_file_types);
+    set_val("streaming_domains", settings.streaming_domains);
+    set_val("streaming_method", settings.streaming_method);
+    set_val("streaming_quality", settings.streaming_quality);
+    set_val("ytdlp_path", settings.ytdlp_path);
+    set_val("ffmpeg_path", settings.ffmpeg_path);
 
     return true;
 }

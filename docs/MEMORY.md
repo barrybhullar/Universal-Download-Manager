@@ -47,3 +47,9 @@
 10. **Verification & Delivery:**
    - Unit tests, regression tests, and protocol/E2E bonding tests passing 100% with exact SHA-256 integrity verification.
    - Built, codesigned, DMG created (`build/UniversalDownloaderManager.dmg`), and replaced cleanly into `/Applications/Universal Download Manager.app`.
+11. **Active Milestone: Universal Streaming Architecture & Custom Site Management:**
+   - Multi-platform streaming domain detection (YouTube, Vimeo, Twitch, TikTok, Dailymotion, Facebook, Instagram, Twitter/X, SoundCloud, Bilibili, Rumble, Kick, Reddit, Streamable).
+   - Database schema & settings expansion for streaming domains, extraction modes, quality, and binary tool locations.
+   - UI Preferences "Streaming & Sites" tab with site manager and auto-detection badges.
+   - Full macOS PATH environment injection and child process resilience.
+   - Browser extension and bridge alignment.

@@ -180,6 +180,44 @@ void test_interface_validation() {
     std::cout << "[PASS] Active network interfaces validated!\n" << std::endl;
 }
 
+// Section 5: Universal Streaming Configuration & Persistence
+void test_streaming_configuration() {
+    std::cout << "[TEST 5/5] Testing Universal Streaming Configuration, custom domains, and tool settings..." << std::endl;
+    std::string test_db = "/tmp/udm_audit_streaming.sqlite";
+    clean_db_files(test_db);
+
+    Database db(test_db);
+    assert(db.init() == true);
+
+    // Verify defaults
+    AppSettings s = db.get_settings();
+    assert(!s.streaming_domains.empty());
+    assert(s.streaming_domains.find("youtube.com") != std::string::npos);
+    assert(s.streaming_domains.find("vimeo.com") != std::string::npos);
+    assert(s.streaming_domains.find("twitch.tv") != std::string::npos);
+    assert(s.streaming_method == "auto");
+    assert(s.streaming_quality == "best");
+
+    // Update settings with custom streaming sites, custom binary paths, and quality
+    s.streaming_domains = "youtube.com,vimeo.com,customsite.tv,mysite.org";
+    s.streaming_method = "direct";
+    s.streaming_quality = "1080p";
+    s.ytdlp_path = "/opt/homebrew/bin/yt-dlp";
+    s.ffmpeg_path = "/opt/homebrew/bin/ffmpeg";
+    assert(db.save_settings(s) == true);
+
+    // Verify persistence
+    AppSettings reloaded = db.get_settings();
+    assert(reloaded.streaming_domains == "youtube.com,vimeo.com,customsite.tv,mysite.org");
+    assert(reloaded.streaming_method == "direct");
+    assert(reloaded.streaming_quality == "1080p");
+    assert(reloaded.ytdlp_path == "/opt/homebrew/bin/yt-dlp");
+    assert(reloaded.ffmpeg_path == "/opt/homebrew/bin/ffmpeg");
+
+    clean_db_files(test_db);
+    std::cout << "[PASS] Streaming configuration & persistence verified!\n" << std::endl;
+}
+
 int main() {
     std::cout << "===================================================\n";
     std::cout << "  UDM INDEPENDENT AUDIT & REGRESSION TEST SUITE    \n";
@@ -188,8 +226,9 @@ int main() {
     test_database_robustness();
     test_torrent_malformed_and_resume();
     test_interface_validation();
+    test_streaming_configuration();
     std::cout << "===================================================\n";
-    std::cout << "  ALL AUDIT & REGRESSION SUITES PASSED! [4/4]      \n";
+    std::cout << "  ALL AUDIT & REGRESSION SUITES PASSED! [5/5]      \n";
     std::cout << "===================================================\n";
     return 0;
 }

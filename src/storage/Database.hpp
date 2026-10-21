@@ -38,6 +38,11 @@ struct AppSettings {
     bool auto_retry_failed{true};
     bool auto_remove_completed{false};
     std::string capture_file_types{"EXE ZIP RAR 7Z DMG ISO TAR GZ PKG BIN APK MSI PDF DOC DOCX XLS XLSX PPT PPTX TORRENT"};
+    std::string streaming_domains{"youtube.com,youtu.be,googlevideo.com,vimeo.com,dailymotion.com,twitch.tv,tiktok.com,twitter.com,x.com,instagram.com,facebook.com,fb.watch,soundcloud.com,bilibili.com,rumble.com,kick.com,reddit.com,streamable.com"};
+    std::string streaming_method{"auto"}; // "auto", "direct"
+    std::string streaming_quality{"best"}; // "best", "1080p", "720p", "480p", "audio_only"
+    std::string ytdlp_path{""};
+    std::string ffmpeg_path{""};
 };
 
 class Database {

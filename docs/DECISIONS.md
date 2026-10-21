@@ -29,3 +29,13 @@
 ## ADR-007: Reverse-Engineered IDM Dynamic In-Half Splitting & Persistent Sockets
 * **Context:** IDM achieves 10x higher throughput than naive multi-connection downloaders by eliminating TCP/TLS handshakes, scaling socket buffers, and actively stealing work.
 * **Decision:** Keep `CURL*` connection handles alive across segment downloads via HTTP Keep-Alive; tune socket buffers to 512KB (`CURLOPT_BUFFERSIZE`); disable Nagle's algorithm (`TCP_NODELAY`); aggregate writes into 256KB RAM chunks before invoking POSIX `pwrite`; and implement IDM's proprietary "In-Half" rule where idle connections dynamically split the largest remaining active segment in half in real-time.
+
+## ADR-008: Universal Streaming Engine & Custom Domain Management
+* **Context:** The user reported issues with YouTube and other streaming sites/apps, requesting dual-mode extraction, support for arbitrary streaming platforms, and a UI settings panel to add/manage custom sites.
+* **Decision:** 
+  1. Expand streaming detection beyond hardcoded YouTube domains to an extensible database-persisted domain list covering 15+ major platforms (YouTube, Vimeo, Twitch, TikTok, Dailymotion, Facebook, Instagram, Twitter/X, SoundCloud, Bilibili, Rumble, Kick, Reddit, Streamable).
+  2. Implement dual extraction modes in `AppSettings`: `Automatic (yt-dlp + ffmpeg multi-stream)` and `Direct Stream (libcurl multi-segmented)`.
+  3. Support configurable quality levels (`best`, `1080p`, `720p`, `480p`, `audio_only`).
+  4. Inject macOS Homebrew environment paths (`/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`) in child process runner to eliminate binary execution failures when launched from macOS Finder.
+  5. Provide a dedicated "Streaming & Sites" Preferences tab with binary path auto-detection badges and interactive domain manager.
+  6. Automatically preserve clean page URLs across the browser extension and native bridge for all streaming sites.
