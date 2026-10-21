@@ -80,3 +80,27 @@
   * Build DMG (`make dmg`)
   * Reinstall to `/Applications/Universal Download Manager.app` (`make install`)
   * Codesign check and user reminder.
+
+## Phase 8: Menu Bar Status Item & Auto-Open on Download
+- [x] In `src/ui/MainWindow.h` & `src/ui/MainWindow.mm`:
+  * Add `NSStatusItem* _statusItem` to top macOS menu bar (`[NSStatusBar systemStatusBar]`).
+  * Display UDM icon and real-time aggregate download speed in top bar when downloading.
+  * Add menu bar status dropdown menu:
+    - Show Main Window
+    - Status: Live download speed & active count
+    - Add Download URL...
+    - Open Downloads Folder
+    - Pause All Downloads / Resume All Downloads
+    - Preferences...
+    - Quit Universal Download Manager
+  * Implement `windowShouldClose:` in `MainWindowController`: hides main window (`[self.window orderOut:nil]`) instead of terminating when red close button is clicked, keeping UDM resident in the menu bar.
+  * Implement `showMainWindow` method to unhide, activate, and bring main window to front.
+  * In `showConfirmationForDownloadId`, `openPopoutForDownloadId`, and duplicate detection: ensure `[NSApp unhide:nil]`, `[NSApp activateIgnoringOtherApps:YES]`, and windows are brought to key and front immediately when any download starts.
+- [x] In `src/main.mm`:
+  * Implement `applicationShouldHandleReopen:hasVisibleWindows:` on `AppDelegate` to call `[_mainController showMainWindow]` when user clicks the Dock icon.
+- [x] Verification Cascade:
+  * Run test suite (`make test`).
+  * Run clean build (`make clean && make all`).
+  * Build DMG (`make dmg`).
+  * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
+  * Codesign verification and user reminder.

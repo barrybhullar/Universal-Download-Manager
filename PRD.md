@@ -41,3 +41,6 @@ Users reported three core issues impacting daily use:
 - [x] Standalone `UDM_MASTER_ARCHITECTURE_AND_CLONE_GUIDE.md` blueprint document created.
 - [x] Unit and audit regression tests pass 100%.
 - [x] Application bundle and DMG rebuilt and cleanly installed to `/Applications/Universal Download Manager.app`.
+- [x] Top Menu Bar Status Item (`NSStatusItem`): keeps UDM resident in the macOS system status bar showing live aggregate speed and dropdown menu.
+- [x] Main window closing hides window (`orderOut:nil`) instead of quitting; Dock click or Menu bar restores main window.
+- [x] Auto-Open on Download: Starting a download from any source immediately unhides, activates, and brings UDM confirmation / popout to the front.

@@ -177,6 +177,9 @@
     IDMStatusBarView* _statusBar;
     NSTimer* _pollTimer;
 
+    NSStatusItem* _statusItem;
+    NSMenuItem* _statusMenuInfoItem;
+
     PopoutDownloader* _activePopout;
     NSMutableDictionary<NSString*, PopoutDownloader*>* _popoutWindows;
     DownloadConfirmationDialog* _activeConfirmation;
@@ -225,6 +228,7 @@
     window.title = @"Universal Download Manager (UDM)";
     window.minSize = NSMakeSize(1020, 560);
     window.releasedWhenClosed = NO;
+    window.delegate = self;
 
     self = [super initWithWindow:window];
     if (self) {
@@ -236,6 +240,7 @@
         [self setupTreeData];
         [self setupUI];
         [self setupMenus];
+        [self setupStatusBarItem];
         [self refreshDownloads];
         [self startPolling];
     }
@@ -257,6 +262,8 @@
             NSString* safeDir = [NSString stringWithUTF8String:dir.c_str()];
             if (!safeDir) safeDir = @"";
             dispatch_async(dispatch_get_main_queue(), ^{
+                [NSApp unhide:nil];
+                [NSApp activateIgnoringOtherApps:YES];
                 MainWindowController* strongSelf = weakSelf;
                 if (strongSelf) {
                     [strongSelf showConfirmationForDownloadId:safeId url:safeUrl filename:safeFn destDir:safeDir];
@@ -268,12 +275,112 @@
 
         _orchestrator->register_duplicate_download_callback([weakSelf](std::string /*id*/, turbobond::DownloadRecord record, std::string reason) {
             dispatch_async(dispatch_get_main_queue(), ^{
+                [NSApp unhide:nil];
+                [NSApp activateIgnoringOtherApps:YES];
                 MainWindowController* strongSelf = weakSelf;
                 if (strongSelf) {
                     [strongSelf handleDuplicateDownload:record reason:reason];
                 }
             });
         });
+    }
+}
+
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    if (sender == self.window) {
+        [self.window orderOut:nil];
+        return NO;
+    }
+    return YES;
+}
+
+- (void)showMainWindow {
+    [NSApp unhide:nil];
+    [self.window makeKeyAndOrderFront:nil];
+    [self.window orderFrontRegardless];
+    [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (void)setupStatusBarItem {
+    _statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+    
+    NSImage* icon = [NSImage imageWithSystemSymbolName:@"arrow.down.circle" accessibilityDescription:@"Universal Download Manager"];
+    if (!icon) {
+        icon = [NSImage imageWithSystemSymbolName:@"arrow.down" accessibilityDescription:@"Universal Download Manager"];
+    }
+    [icon setTemplate:YES];
+    _statusItem.button.image = icon;
+    _statusItem.button.imagePosition = NSImageLeft;
+    _statusItem.button.toolTip = @"Universal Download Manager (UDM)";
+
+    NSMenu* menu = [[NSMenu alloc] initWithTitle:@"UDM"];
+
+    NSMenuItem* header = [[NSMenuItem alloc] initWithTitle:@"Universal Download Manager" action:nil keyEquivalent:@""];
+    [header setEnabled:NO];
+    [menu addItem:header];
+
+    _statusMenuInfoItem = [[NSMenuItem alloc] initWithTitle:@"Status: Idle (No active downloads)" action:nil keyEquivalent:@""];
+    [_statusMenuInfoItem setEnabled:NO];
+    [menu addItem:_statusMenuInfoItem];
+
+    [menu addItem:[NSMenuItem separatorItem]];
+
+    NSMenuItem* showItem = [[NSMenuItem alloc] initWithTitle:@"Show Main Window" action:@selector(showMainWindow) keyEquivalent:@""];
+    [showItem setTarget:self];
+    [menu addItem:showItem];
+
+    [menu addItem:[NSMenuItem separatorItem]];
+
+    NSMenuItem* addItem = [[NSMenuItem alloc] initWithTitle:@"Add Download URL..." action:@selector(onAddDownloadClicked) keyEquivalent:@"n"];
+    [addItem setTarget:self];
+    [menu addItem:addItem];
+
+    NSMenuItem* openFolderItem = [[NSMenuItem alloc] initWithTitle:@"Open Downloads Folder" action:@selector(onOpenDownloadsFolderClicked) keyEquivalent:@"o"];
+    [openFolderItem setTarget:self];
+    [menu addItem:openFolderItem];
+
+    [menu addItem:[NSMenuItem separatorItem]];
+
+    NSMenuItem* pauseAllItem = [[NSMenuItem alloc] initWithTitle:@"Pause All Downloads" action:@selector(onPauseAllClicked) keyEquivalent:@""];
+    [pauseAllItem setTarget:self];
+    [menu addItem:pauseAllItem];
+
+    NSMenuItem* resumeAllItem = [[NSMenuItem alloc] initWithTitle:@"Resume All Downloads" action:@selector(onResumeAllClicked) keyEquivalent:@""];
+    [resumeAllItem setTarget:self];
+    [menu addItem:resumeAllItem];
+
+    [menu addItem:[NSMenuItem separatorItem]];
+
+    NSMenuItem* prefItem = [[NSMenuItem alloc] initWithTitle:@"Preferences..." action:@selector(onPreferencesClicked) keyEquivalent:@","];
+    [prefItem setTarget:self];
+    [menu addItem:prefItem];
+
+    [menu addItem:[NSMenuItem separatorItem]];
+
+    NSMenuItem* quitItem = [[NSMenuItem alloc] initWithTitle:@"Quit Universal Download Manager" action:@selector(onQuitAppClicked) keyEquivalent:@"q"];
+    [quitItem setTarget:self];
+    [menu addItem:quitItem];
+
+    _statusItem.menu = menu;
+}
+
+- (void)updateStatusItemWithSpeed:(double)mbPerSec activeCount:(int)activeCount {
+    if (!_statusItem) return;
+    
+    if (activeCount > 0 && mbPerSec > 0.05) {
+        _statusItem.button.title = [NSString stringWithFormat:@" %.1f MB/s", mbPerSec];
+    } else if (activeCount > 0) {
+        _statusItem.button.title = [NSString stringWithFormat:@" (%d)", activeCount];
+    } else {
+        _statusItem.button.title = @"";
+    }
+
+    if (_statusMenuInfoItem) {
+        if (activeCount > 0) {
+            _statusMenuInfoItem.title = [NSString stringWithFormat:@"Status: %d downloading (%.2f MB/s)", activeCount, mbPerSec];
+        } else {
+            _statusMenuInfoItem.title = @"Status: Idle (No active downloads)";
+        }
     }
 }
 
@@ -793,6 +900,7 @@
     _statusBar.pane1Text = [NSString stringWithFormat:@"Total: %lu files", _allDownloads.size()];
     _statusBar.pane2Text = [NSString stringWithFormat:@"Active: %d downloading", active_count];
     _statusBar.pane3Text = [NSString stringWithFormat:@"Speed: %.2f MB/s", mb_s];
+    [self updateStatusItemWithSpeed:mb_s activeCount:active_count];
 
     auto adapters = _orchestrator->get_adapters();
     if (adapters.size() >= 2) {
@@ -856,6 +964,9 @@
 }
 
 - (void)showConfirmationForDownloadId:(NSString*)downloadId url:(NSString*)url filename:(NSString*)filename destDir:(NSString*)destDir {
+    [NSApp unhide:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+
     std::string s_id = [downloadId UTF8String] ? [downloadId UTF8String] : "";
     std::string s_url = [url UTF8String] ? [url UTF8String] : "";
     std::string s_fn = [filename UTF8String] ? [filename UTF8String] : "";
@@ -869,6 +980,7 @@
     _activeConfirmation.delegate = self;
     [_activeConfirmation showWindow:nil];
     [_activeConfirmation.window makeKeyAndOrderFront:nil];
+    [_activeConfirmation.window orderFrontRegardless];
     [NSApp activateIgnoringOtherApps:YES];
 }
 
@@ -936,8 +1048,30 @@
 }
 
 - (void)onPauseAllClicked {
-    _orchestrator->pause_all();
-    [self refreshDownloads];
+    if (_orchestrator) {
+        _orchestrator->pause_all();
+        [self refreshDownloads];
+    }
+}
+
+- (void)onResumeAllClicked {
+    if (_orchestrator) {
+        _orchestrator->resume_all();
+        [self refreshDownloads];
+    }
+}
+
+- (void)onOpenDownloadsFolderClicked {
+    NSString* home = NSHomeDirectory();
+    NSString* udmDownloads = [home stringByAppendingPathComponent:@"Downloads/UDM Downloads"];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:udmDownloads]) {
+        [[NSFileManager defaultManager] createDirectoryAtPath:udmDownloads withIntermediateDirectories:YES attributes:nil error:nil];
+    }
+    [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:udmDownloads]];
+}
+
+- (void)onQuitAppClicked {
+    [NSApp terminate:nil];
 }
 
 - (void)onDeleteClicked {
@@ -1498,6 +1632,8 @@
 }
 
 - (void)handleDuplicateDownload:(const turbobond::DownloadRecord&)record reason:(const std::string&)reason {
+    [NSApp unhide:nil];
+    [NSApp activateIgnoringOtherApps:YES];
     if (reason == "already_downloading") {
         NSAlert* alert = [[NSAlert alloc] init];
         alert.messageText = @"Download Already Active";
@@ -1629,6 +1765,9 @@
 }
 
 - (void)openPopoutForDownloadId:(const std::string&)dlId {
+    [NSApp unhide:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+
     NSString* key = [NSString stringWithUTF8String:dlId.c_str()];
     if (!key || key.length == 0) return;
 
@@ -1639,6 +1778,7 @@
     PopoutDownloader* existing = _popoutWindows[key];
     if (existing && existing.window && existing.window.isVisible) {
         [existing.window makeKeyAndOrderFront:nil];
+        [existing.window orderFrontRegardless];
         [NSApp activateIgnoringOtherApps:YES];
         return;
     }
@@ -1648,6 +1788,7 @@
     _activePopout = pop;
     [pop showWindow:nil];
     [pop.window makeKeyAndOrderFront:nil];
+    [pop.window orderFrontRegardless];
     [NSApp activateIgnoringOtherApps:YES];
 }
 

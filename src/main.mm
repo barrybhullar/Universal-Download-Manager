@@ -52,6 +52,13 @@
     return NO;
 }
 
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
+    if (_mainController) {
+        [_mainController showMainWindow];
+    }
+    return YES;
+}
+
 - (void)applicationWillTerminate:(NSNotification *)notification {
     if (_bridge) {
         _bridge->stop();

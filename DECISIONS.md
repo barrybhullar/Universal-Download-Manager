@@ -52,3 +52,14 @@
 - **Status**: Accepted
 - **Context**: User requested automatic organization into a dedicated "UDM Downloads" folder partitioned by category (Documents, Video, Audio, Compressed, Programs, Torrents).
 - **Decision**: Set default base download path to `~/Downloads/UDM Downloads`. Automatically append the detected category subfolder and ensure directory existence prior to file allocation.
+
+### ADR-008: macOS Top Menu Bar Status Item & Auto-Open Behavior
+- **Date**: 2026-10-21
+- **Status**: Accepted
+- **Context**: The user requires UDM to run in the macOS top menu bar (`NSStatusBar.systemStatusBar`), keep running in the background when the main window is closed, and automatically open/bring UDM to the front whenever a download is initiated from any source.
+- **Decision**:
+  1. Add `NSStatusItem` in `MainWindowController` with system symbol `arrow.down.circle` and live aggregate speed display (`%.1f MB/s`).
+  2. Provide a full macOS status dropdown menu: Show Main Window, status info, Add URL, Open Downloads Folder, Pause/Resume All, Preferences, and Quit.
+  3. Implement `windowShouldClose:` returning `NO` and calling `orderOut:nil` so closing the main window hides it while UDM remains active in the menu bar.
+  4. Implement `applicationShouldHandleReopen:hasVisibleWindows:` on `AppDelegate` to restore the window on Dock click.
+  5. In `showConfirmationForDownloadId`, `openPopoutForDownloadId`, and duplicate handlers, call `[NSApp unhide:nil]`, `[NSApp activateIgnoringOtherApps:YES]`, and `orderFrontRegardless` to ensure UDM immediately pops to the front when a download starts.

@@ -6,11 +6,12 @@
 
 #import "DownloadConfirmationDialog.h"
 
-@interface MainWindowController : NSWindowController <NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSSplitViewDelegate, DownloadConfirmationDelegate>
+@interface MainWindowController : NSWindowController <NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSSplitViewDelegate, DownloadConfirmationDelegate>
 
 - (instancetype)initWithOrchestrator:(std::shared_ptr<turbobond::Orchestrator>)orchestrator;
 - (void)registerCallbacks;
 - (void)refreshDownloads;
 - (void)showConfirmationForDownloadId:(NSString*)downloadId url:(NSString*)url filename:(NSString*)filename destDir:(NSString*)destDir;
+- (void)showMainWindow;
 
 @end
