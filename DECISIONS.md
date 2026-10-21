@@ -63,3 +63,12 @@
   3. Implement `windowShouldClose:` returning `NO` and calling `orderOut:nil` so closing the main window hides it while UDM remains active in the menu bar.
   4. Implement `applicationShouldHandleReopen:hasVisibleWindows:` on `AppDelegate` to restore the window on Dock click.
   5. In `showConfirmationForDownloadId`, `openPopoutForDownloadId`, and duplicate handlers, call `[NSApp unhide:nil]`, `[NSApp activateIgnoringOtherApps:YES]`, and `orderFrontRegardless` to ensure UDM immediately pops to the front when a download starts.
+
+### ADR-009: Preferences Form Alignment & Floating Video Trigger Ergonomics
+- **Date**: 2026-10-22
+- **Status**: Accepted
+- **Context**: Preferences window controls were cramped and misaligned within a 430px height window. In the browser extension, the floating video download button lacked subtle resting opacity and format selection up to 8K and WAV.
+- **Decision**:
+  1. Expand Preferences window to `640x530` with `_tabView` at `NSMakeRect(20, 60, 600, 445)`, standardizing a two-column form layout across all 6 tabs with 34-38px row intervals.
+  2. Anchor the browser extension video button at the top-right corner of video elements with `opacity: 0.20` resting state, transitioning to `opacity: 1.0` on `:hover` or dropdown open.
+  3. Support full multi-format selection: 8K UHD (4320p), 4K UHD (2160p), 2K QHD (1440p), 1080p, 720p, 480p, 360p, Wave Lossless Audio (.wav), and MP3 (320 kbps).

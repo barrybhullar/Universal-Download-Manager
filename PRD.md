@@ -44,3 +44,6 @@ Users reported three core issues impacting daily use:
 - [x] Top Menu Bar Status Item (`NSStatusItem`): keeps UDM resident in the macOS system status bar showing live aggregate speed and dropdown menu.
 - [x] Main window closing hides window (`orderOut:nil`) instead of quitting; Dock click or Menu bar restores main window.
 - [x] Auto-Open on Download: Starting a download from any source immediately unhides, activates, and brings UDM confirmation / popout to the front.
+- [x] Preferences window redesign: clean form alignment across all 6 tabs with expanded geometry (`640x530`).
+- [x] Video floating download trigger: positioned at top-right corner of video player at 20% opacity until hovered, with smooth 100% transition.
+- [x] Full format selection menu: supports 8K UHD (4320p), 4K UHD (2160p), 2K QHD (1440p), 1080p, 720p, 480p, 360p, Wave Lossless Audio (.wav), and MP3 (320 kbps).

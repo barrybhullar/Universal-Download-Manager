@@ -1023,7 +1023,8 @@ void DownloadTask::run_ytdlp() {
         }
     } else {
         int max_h = 0;
-        if (fn_lower.find("2160p") != std::string::npos || fn_lower.find("4k") != std::string::npos) max_h = 2160;
+        if (fn_lower.find("4320p") != std::string::npos || fn_lower.find("8k") != std::string::npos) max_h = 4320;
+        else if (fn_lower.find("2160p") != std::string::npos || fn_lower.find("4k") != std::string::npos) max_h = 2160;
         else if (fn_lower.find("1440p") != std::string::npos || fn_lower.find("2k") != std::string::npos) max_h = 1440;
         else if (fn_lower.find("1080p") != std::string::npos) max_h = 1080;
         else if (fn_lower.find("720p") != std::string::npos) max_h = 720;
@@ -1031,7 +1032,10 @@ void DownloadTask::run_ytdlp() {
         else if (fn_lower.find("360p") != std::string::npos) max_h = 360;
 
         if (max_h == 0) {
-            if (settings.streaming_quality == "1080p") max_h = 1080;
+            if (settings.streaming_quality == "4320p") max_h = 4320;
+            else if (settings.streaming_quality == "2160p") max_h = 2160;
+            else if (settings.streaming_quality == "1440p") max_h = 1440;
+            else if (settings.streaming_quality == "1080p") max_h = 1080;
             else if (settings.streaming_quality == "720p") max_h = 720;
             else if (settings.streaming_quality == "480p") max_h = 480;
         }

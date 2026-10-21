@@ -1,17 +1,16 @@
 # System Memory & Active State
 
 ## Current Focus
-Phase 8 Completed:
-1. Top Menu Bar (`NSStatusItem`): keeps UDM resident in the macOS system status bar with live aggregate download speed badge and dropdown menu.
-2. Background Residence: Closing main window hides (`orderOut:nil`) without terminating; Dock icon click or Menu Bar click restores main window.
-3. Auto-Open on Download: Starting a download via browser extension, Add URL, torrent, or magnet automatically unhides, activates, and brings UDM and confirmation / popout windows directly to the front.
+Phase 9 Completed:
+1. Software Settings Menu Alignment: Pixel-perfect redesign of `PreferencesWindow.mm` with standard macOS geometry, uniform margins, aligned labels/controls, and expanded window size (`640x530`).
+2. Floating Video Trigger: Placed at the top-right corner of the video player, resting at 20% opacity (`opacity: 0.20`), transitioning to 100% on hover (`:hover`) or open.
+3. Multi-Format Support on Click: Displaying full list of formats up to 8K UHD (4320p), 4K UHD (2160p), 2K QHD (1440p), 1080p, 720p, 480p, 360p, Wave Lossless Audio (.wav), and MP3 (320 kbps).
 4. Rebuilt App, DMG, and installed to `/Applications/Universal Download Manager.app`.
-5. Strict Invariant: Zero modification to `src/core/DownloadTask.cpp`.
+5. Strict Invariant: Preserve download speed engine.
 
 ## Current Milestones
-- [x] Phase 1-6 complete (YouTube acceleration, duplicate handling, Open Folder/File, 150 MB/s speed stabilization).
-- [x] Phase 7 complete (Browser cancellation, file auto-pruning, hover tooltips, categorized folder & clone blueprint).
-- [x] Phase 8 complete: Menu Bar Status Item & Auto-Open on Download.
+- [x] Phase 1-8 complete.
+- [x] Phase 9 complete: Settings UI Alignment, Top-Corner Video Trigger (20% Opacity) & 8K/WAV/MP3 Formats.
 - [x] Test suite 100% passed (`make test`).
-- [x] DMG built (`make dmg`).
-- [x] App installed and verified in `/Applications/Universal Download Manager.app` (`make install`).
+- [x] Clean build & DMG rebuilt (`make dmg`).
+- [x] Application reinstalled to `/Applications/Universal Download Manager.app` (`make install`).

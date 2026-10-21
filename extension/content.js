@@ -286,26 +286,34 @@
             const styleTag = document.createElement('style');
             styleTag.id = 'udm-trigger-styles';
             styleTag.innerHTML = `
+                .udm-video-trigger-container {
+                    opacity: 0.20 !important;
+                    transition: opacity 0.25s ease, transform 0.2s cubic-bezier(0.16, 1, 0.3, 1) !important;
+                }
+                .udm-video-trigger-container:hover,
+                .udm-video-trigger-container.dropdown-open {
+                    opacity: 1.0 !important;
+                }
                 .udm-icon-pill {
-                    width: 32px;
-                    height: 32px;
-                    border-radius: 8px;
+                    width: 34px;
+                    height: 34px;
+                    border-radius: 9px;
                     display: flex;
                     align-items: center;
                     justify-content: center;
-                    background: rgba(15, 23, 42, 0.85);
+                    background: rgba(15, 23, 42, 0.88);
                     -webkit-backdrop-filter: blur(12px);
                     backdrop-filter: blur(12px);
-                    border: 1px solid rgba(56, 189, 248, 0.4);
-                    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+                    border: 1px solid rgba(56, 189, 248, 0.45);
+                    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
                     cursor: pointer;
-                    transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+                    transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
                 }
                 .udm-icon-pill:hover {
                     transform: scale(1.08);
                     border-color: #38bdf8;
                     background: rgba(15, 23, 42, 0.98);
-                    box-shadow: 0 6px 16px rgba(2, 132, 199, 0.45);
+                    box-shadow: 0 6px 18px rgba(2, 132, 199, 0.55);
                 }
                 .udm-icon-pill:active {
                     transform: scale(0.96);
@@ -395,13 +403,35 @@
                     color: #38bdf8;
                     border: 1px solid rgba(56, 189, 248, 0.3);
                 }
+                .udm-format-badge.uhd {
+                    color: #f59e0b;
+                    border-color: rgba(245, 158, 11, 0.4);
+                    background: rgba(245, 158, 11, 0.15);
+                }
+                .udm-format-badge.qhd {
+                    color: #eab308;
+                    border-color: rgba(234, 179, 8, 0.4);
+                    background: rgba(234, 179, 8, 0.15);
+                }
+                .udm-format-badge.fhd {
+                    color: #38bdf8;
+                    border-color: rgba(56, 189, 248, 0.4);
+                    background: rgba(56, 189, 248, 0.15);
+                }
                 .udm-format-badge.audio {
                     color: #a855f7;
-                    border-color: rgba(168, 85, 247, 0.3);
+                    border-color: rgba(168, 85, 247, 0.4);
+                    background: rgba(168, 85, 247, 0.15);
+                }
+                .udm-format-badge.m4a {
+                    color: #06b6d4;
+                    border-color: rgba(6, 182, 212, 0.4);
+                    background: rgba(6, 182, 212, 0.15);
                 }
                 .udm-format-badge.wav {
                     color: #10b981;
-                    border-color: rgba(16, 185, 129, 0.3);
+                    border-color: rgba(16, 185, 129, 0.4);
+                    background: rgba(16, 185, 129, 0.15);
                 }
                 .udm-format-name {
                     font-weight: 500;
@@ -436,9 +466,9 @@
             }
 
             bar.style.display = 'flex';
-            let topPos = rect.top + 10;
+            let topPos = rect.top + 12;
             if (topPos < 10) topPos = 10;
-            const rightPos = Math.max(10, window.innerWidth - rect.right + 10);
+            const rightPos = Math.max(12, window.innerWidth - rect.right + 12);
 
             bar.style.top = `${topPos}px`;
             bar.style.right = `${rightPos}px`;
@@ -501,10 +531,17 @@
             if (latestYouTubeFormats && latestYouTubeFormats.formats && latestYouTubeFormats.formats.length > 0) {
                 // Real YouTube resolutions extracted directly from player response
                 const videoFormats = latestYouTubeFormats.formats.filter(f => f.type === 'video');
-                // Standard quality order
+                // Standard quality order supporting up to 8K
                 const qualityWeight = {
-                    '2160p': 1, '1440p': 2, '1080p': 3, '720p': 4,
-                    '480p': 5, '360p': 6, '240p': 7, '144p': 8
+                    '4320p': 1, '8K': 1, '8k': 1,
+                    '2160p': 2, '4K': 2, '4k': 2,
+                    '1440p': 3, '2K': 3, '2k': 3,
+                    '1080p': 4,
+                    '720p': 5,
+                    '480p': 6,
+                    '360p': 7,
+                    '240p': 8,
+                    '144p': 9
                 };
                 videoFormats.sort((a, b) => (qualityWeight[a.quality] || 99) - (qualityWeight[b.quality] || 99));
 
@@ -515,10 +552,18 @@
                                           (matchedStream ? matchedStream.url : defaultStreamUrl);
                         const streamSize = f.sizeBytes || (matchedStream ? matchedStream.sizeBytes : 0);
                         const sizeStr = formatBytes(streamSize);
+
+                        let badgeClass = '';
+                        const qUpper = (f.quality || '').toUpperCase();
+                        if (qUpper.includes('4320') || qUpper.includes('8K')) badgeClass = 'uhd';
+                        else if (qUpper.includes('2160') || qUpper.includes('4K')) badgeClass = 'uhd';
+                        else if (qUpper.includes('1440') || qUpper.includes('2K')) badgeClass = 'qhd';
+                        else if (qUpper.includes('1080')) badgeClass = 'fhd';
+
                         html += `
                             <div class="udm-format-item" data-type="video" data-url="${streamUrl}" data-size="${streamSize}" data-quality="${f.quality}" data-ext="${f.ext || 'mp4'}">
                                 <div class="udm-format-left">
-                                    <span class="udm-format-badge">${f.quality}</span>
+                                    <span class="udm-format-badge ${badgeClass}">${f.quality}</span>
                                     <span class="udm-format-name">${f.quality} (${(f.ext || 'mp4').toUpperCase()})</span>
                                 </div>
                                 <span class="udm-format-size">${sizeStr}</span>
@@ -535,13 +580,13 @@
             html += `<div class="udm-menu-sep"></div>`;
         }
 
-        // ── 2. Audio Formats (Including WAV Lossless Audio) ───────────────────
+        // ── 2. Audio Formats (Including WAV Lossless & MP3 320k) ───────────────────
         html += `<div class="udm-menu-category">Audio & Music Formats</div>`;
         let dur = 0;
         if (latestYouTubeFormats && latestYouTubeFormats.durationSec) {
             dur = latestYouTubeFormats.durationSec;
-        } else if (targetEl && !isNaN(targetEl.duration) && targetEl.duration > 0) {
-            dur = targetEl.duration;
+        } else if (mediaEl && !isNaN(mediaEl.duration) && mediaEl.duration > 0) {
+            dur = mediaEl.duration;
         }
 
         const baseAudioBytes = activeAudioStream ? (activeAudioStream.sizeBytes || 0) : (dur > 0 ? Math.round(dur * 16000) : 0);
@@ -560,7 +605,7 @@
                     <span class="udm-format-badge wav">WAV</span>
                     <span class="udm-format-name">Wave Lossless Audio (.wav)</span>
                 </div>
-                <span class="udm-format-size">${wavSizeStr || 'Studio Quality'}</span>
+                <span class="udm-format-size">${wavSizeStr || 'Lossless / Studio'}</span>
             </div>
         `;
 
@@ -569,20 +614,20 @@
             <div class="udm-format-item" data-type="audio" data-url="${defaultAudioUrl}" data-size="${mp3Bytes}" data-quality="320k" data-ext="mp3">
                 <div class="udm-format-left">
                     <span class="udm-format-badge audio">MP3</span>
-                    <span class="udm-format-name">High Quality MP3 (320 kbps)</span>
+                    <span class="udm-format-name">High Quality MP3 (320 kbps) (.mp3)</span>
                 </div>
-                <span class="udm-format-size">${mp3SizeStr || 'High Bitrate'}</span>
+                <span class="udm-format-size">${mp3SizeStr || '320 kbps High'}</span>
             </div>
         `;
 
-        // Original Audio Track (.m4a / .webm)
+        // Original Audio Track (.m4a)
         html += `
             <div class="udm-format-item" data-type="audio" data-url="${defaultAudioUrl}" data-size="${m4aBytes}" data-quality="Original" data-ext="m4a">
                 <div class="udm-format-left">
-                    <span class="udm-format-badge audio">M4A</span>
+                    <span class="udm-format-badge m4a">M4A</span>
                     <span class="udm-format-name">Original Audio Track (.m4a)</span>
                 </div>
-                <span class="udm-format-size">${m4aSizeStr || 'Source Stream'}</span>
+                <span class="udm-format-size">${m4aSizeStr || 'Source Track'}</span>
             </div>
         `;
 
@@ -648,6 +693,8 @@
                 let formattedFilename;
                 if (ext === 'wav') {
                     formattedFilename = `${title} [Lossless].wav`;
+                } else if (ext === 'mp3') {
+                    formattedFilename = `${title} [320k].mp3`;
                 } else if (quality) {
                     formattedFilename = `${title} [${quality}].${ext}`;
                 } else {
@@ -675,19 +722,22 @@
 
     function getGenericVideoFormatsHtml(defaultUrl) {
         const presets = [
-            { q: '1080p', desc: 'Full HD', ext: 'mp4' },
-            { q: '720p',  desc: 'HD',      ext: 'mp4' },
-            { q: '480p',  desc: 'SD',      ext: 'mp4' },
-            { q: '360p',  desc: 'Mobile',  ext: 'mp4' }
+            { q: '4320p', desc: '8K Ultra HD', ext: 'mp4', badgeClass: 'uhd' },
+            { q: '2160p', desc: '4K Ultra HD', ext: 'mp4', badgeClass: 'uhd' },
+            { q: '1440p', desc: '2K Quad HD',  ext: 'mp4', badgeClass: 'qhd' },
+            { q: '1080p', desc: 'Full HD',     ext: 'mp4', badgeClass: 'fhd' },
+            { q: '720p',  desc: 'HD',          ext: 'mp4', badgeClass: 'fhd' },
+            { q: '480p',  desc: 'SD',          ext: 'mp4', badgeClass: '' },
+            { q: '360p',  desc: 'Mobile',      ext: 'mp4', badgeClass: '' }
         ];
         const defaultSize = activeVideoStream ? (activeVideoStream.sizeBytes || 0) : 0;
         return presets.map(p => `
             <div class="udm-format-item" data-type="video" data-url="${defaultUrl}" data-size="${defaultSize}" data-quality="${p.q}" data-ext="${p.ext}">
                 <div class="udm-format-left">
-                    <span class="udm-format-badge">${p.q}</span>
-                    <span class="udm-format-name">${p.q} ${p.desc} (${p.ext.toUpperCase()})</span>
+                    <span class="udm-format-badge ${p.badgeClass}">${p.q}</span>
+                    <span class="udm-format-name">${p.q} — ${p.desc} (${p.ext.toUpperCase()})</span>
                 </div>
-                <span class="udm-format-size">${formatBytes(defaultSize) || 'Auto'}</span>
+                <span class="udm-format-size">${formatBytes(defaultSize) || 'Direct / Best'}</span>
             </div>
         `).join('');
     }

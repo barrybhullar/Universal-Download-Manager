@@ -104,3 +104,22 @@
   * Build DMG (`make dmg`).
   * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
   * Codesign verification and user reminder.
+
+## Phase 9: Settings UI Alignment, Video Top-Corner Floating Trigger (20% Opacity) & 8K/WAV/MP3 Formats
+- [x] In `src/ui/PreferencesWindow.mm`:
+  * Expand window dimensions from cramped `580x430` to `640x530` with `_tabView` at `NSMakeRect(20, 60, 600, 445)`.
+  * Fix all misalignments across General, Connection, Save To, Downloads, File Types, and Streaming tabs.
+  * Form-align labels and controls with consistent left margins (`x=24`), label widths, control widths, and vertical row heights (34-38px) preventing overlapping.
+  * Add 8K UHD (`4320p`), 4K UHD (`2160p`), and 2K QHD (`1440p`) to Streaming Default Quality dropdown options.
+- [x] In `extension/content.js`:
+  * Position floating video download button at the top-right corner of video elements (`top: rect.top + 12px; right: ...`).
+  * Set default resting opacity to 20% (`opacity: 0.20`), transitioning to 100% on mouse hover (`:hover`) or when dropdown is open (`.dropdown-open`).
+  * Show complete format list on click: 8K UHD (4320p), 4K UHD (2160p), 2K QHD (1440p), 1080p, 720p, 480p, 360p, Wave Lossless Audio (.wav), High Quality MP3 (320 kbps), and M4A.
+- [x] In `src/core/DownloadTask.cpp`:
+  * Support `4320p` / `8k` in resolution extraction parser (`max_h = 4320`).
+- [x] Verification Cascade:
+  * Run test suite (`make test`).
+  * Run clean build (`make clean && make all`).
+  * Build DMG (`make dmg`).
+  * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
+  * Codesign check and user reminder.
