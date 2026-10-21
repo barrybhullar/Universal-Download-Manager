@@ -21,3 +21,7 @@
 ## ADR-005: SQLite Fallback and NULL-Safe Column Access
 * **Context:** High-concurrency or sandboxed environments can experience transient locking or missing text fields causing NULL pointer dereferences in `sqlite3_column_text`.
 * **Decision:** Implement `safe_text()` wrapper returning empty string for NULL columns, and fallback gracefully from WAL journal mode to DELETE journal mode if shared-memory lock fails with disk I/O error.
+
+## ADR-006: Dynamic Piece Queue Worker Pool & Anti-Throttling Architecture
+* **Context:** Static chunk partitioning causes CDN connection rate-limiting/throttling down to 600KB/s on multi-gigabyte transfers and thread dropout toward completion.
+* **Decision:** Implement an adaptive piece queue (100MB for 2GB+ files, 64MB default) with a persistent worker pool of 8–16 connections. Each completed piece calls `fsync()` to physically commit to disk and is recorded in SQLite as `done`. Workers pull subsequent pieces continuously over fresh TCP connections to preserve maximum burst throughput. Speed is smoothed using an Exponential Moving Average ($\alpha=0.22$).

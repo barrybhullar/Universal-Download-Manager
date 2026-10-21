@@ -24,3 +24,8 @@
 - [x] Robustness: Path Traversal defense in ExtensionBridge and secure parameter sanitization.
 - [x] Robustness: Libcurl segment cancellation deadlock fixes and range-support safety checks.
 - [x] Memory & Lifecycle: NSTimer retain cycle prevention and window close invalidation.
+- [x] High Speed: Adaptive Dynamic Piece Queue (100MB for 2GB+ movies, 64MB default, 16MB for smaller files).
+- [x] Anti-Throttling: Dynamic Worker Pool continuously pulling fresh pieces, eliminating connection throttling and worker dropout.
+- [x] Anti-Corruption: Strict chunk capacity capping in `curl_write_callback` and physical disk sync via `fsync()` upon chunk completion.
+- [x] Safe Resume: Completed pieces are locked and skipped; interrupted chunks resume from exact byte offsets.
+- [x] Stable Speed Display: Exponential Moving Average (EMA, alpha=0.22) and smooth decay preventing false 0 KB/s drops and erratic ETA jitter.

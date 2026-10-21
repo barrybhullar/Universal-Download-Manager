@@ -8,6 +8,8 @@
 #include <iostream>
 #include <chrono>
 #include <filesystem>
+#include <queue>
+#include <algorithm>
 
 namespace turbobond {
 
@@ -401,38 +403,56 @@ void DownloadTask::run() {
             }
         }
 
-        if (!has_saved_segments) {
-            // Determine stream count: 1 stream if range requests unsupported, 4 streams for GoogleVideo, 8 streams for general files
-            int stream_count = 8;
-            if (record_.source_url.find("googlevideo") != std::string::npos || record_.source_url.find("videoplayback") != std::string::npos) {
-                stream_count = 4;
-            }
-            if (!supports_ranges_ || record_.total_size <= 0 || record_.total_size < 5 * 1024 * 1024) {
-                stream_count = 1;
-            }
+        // Adaptive piece size: 100MB for 2GB+ movies, 64MB for medium files, 16MB for smaller files
+        int64_t piece_size = 64 * 1024 * 1024LL;
+        if (record_.total_size >= 2LL * 1024 * 1024 * 1024LL) {
+            piece_size = 100 * 1024 * 1024LL;
+        } else if (record_.total_size >= 128 * 1024 * 1024LL) {
+            piece_size = 64 * 1024 * 1024LL;
+        } else if (record_.total_size >= 16 * 1024 * 1024LL) {
+            piece_size = 16 * 1024 * 1024LL;
+        } else if (record_.total_size >= 5 * 1024 * 1024LL) {
+            piece_size = record_.total_size / 4;
+            if (piece_size < 1024 * 1024LL) piece_size = 1024 * 1024LL;
+        } else {
+            // Files under 5MB download as a single stream
+            piece_size = (record_.total_size > 0) ? record_.total_size : (1024 * 1024LL);
+        }
 
+        if (!has_saved_segments) {
             std::lock_guard<std::mutex> lock(segments_mutex_);
             segments_.clear();
-            int64_t chunk_size = (record_.total_size > 0) ? (record_.total_size / stream_count) : 0;
 
-            for (int i = 0; i < stream_count; ++i) {
-                int64_t start = i * chunk_size;
-                int64_t end = (record_.total_size > 0) ? ((i == stream_count - 1) ? record_.total_size - 1 : (start + chunk_size - 1)) : 0;
-                
-                // Alternate between interfaces for bonding
-                std::string iface = "";
-                if (!adapters_.empty()) {
-                    iface = adapters_[i % adapters_.size()].name;
-                }
-
+            if (!supports_ranges_ || record_.total_size <= 0 || record_.total_size < 5 * 1024 * 1024LL) {
+                std::string iface = adapters_.empty() ? "" : adapters_[0].name;
                 segments_.push_back(StreamSegment{
-                    .id = i + 1,
-                    .start_byte = start,
-                    .end_byte = end,
+                    .id = 1,
+                    .start_byte = 0,
+                    .end_byte = (record_.total_size > 0) ? (record_.total_size - 1) : 0,
                     .downloaded_bytes = 0,
                     .bound_interface = iface,
-                    .status = "downloading"
+                    .status = "waiting"
                 });
+            } else {
+                int64_t num_pieces = (record_.total_size + piece_size - 1) / piece_size;
+                if (num_pieces < 1) num_pieces = 1;
+
+                for (int64_t p = 0; p < num_pieces; ++p) {
+                    int64_t start = p * piece_size;
+                    int64_t end = std::min(start + piece_size - 1, record_.total_size - 1);
+                    std::string iface = "";
+                    if (!adapters_.empty()) {
+                        iface = adapters_[p % adapters_.size()].name;
+                    }
+                    segments_.push_back(StreamSegment{
+                        .id = static_cast<int>(p + 1),
+                        .start_byte = start,
+                        .end_byte = end,
+                        .downloaded_bytes = 0,
+                        .bound_interface = iface,
+                        .status = "waiting"
+                    });
+                }
             }
 
             if (db_) {
@@ -440,12 +460,24 @@ void DownloadTask::run() {
             }
         }
 
-        // Compute total previously downloaded bytes across all segments
+        // Build the thread-safe work queue of uncompleted pieces
+        std::mutex queue_mutex;
+        std::queue<int> piece_queue;
         int64_t initial_bytes = 0;
+
         {
             std::lock_guard<std::mutex> lock(segments_mutex_);
-            for (const auto& s : segments_) {
-                initial_bytes += s.downloaded_bytes;
+            for (size_t i = 0; i < segments_.size(); ++i) {
+                auto& s = segments_[i];
+                int64_t seg_cap = (s.end_byte > 0) ? (s.end_byte - s.start_byte + 1) : record_.total_size;
+                if (seg_cap > 0 && s.downloaded_bytes >= seg_cap) {
+                    s.status = "done";
+                    initial_bytes += s.downloaded_bytes;
+                } else {
+                    s.status = "waiting";
+                    initial_bytes += s.downloaded_bytes;
+                    piece_queue.push(static_cast<int>(i));
+                }
             }
         }
         total_downloaded_ = initial_bytes;
@@ -463,45 +495,85 @@ void DownloadTask::run() {
             close(pre_fd);
         }
 
-        // Clear worker threads list
-        worker_threads_.clear();
-
-        // Launch worker threads for unfinished segments
-        size_t seg_count = 0;
-        {
-            std::lock_guard<std::mutex> lock(segments_mutex_);
-            seg_count = segments_.size();
+        // Determine parallel worker count from settings (default 8)
+        int max_parallel = 8;
+        if (db_) {
+            auto s = db_->get_settings();
+            if (s.max_connections > 0) max_parallel = s.max_connections;
+        }
+        if (!supports_ranges_ || record_.total_size <= 0) {
+            max_parallel = 1;
         }
 
-        for (size_t i = 0; i < seg_count; ++i) {
-            StreamSegment seg;
-            {
-                std::lock_guard<std::mutex> lock(segments_mutex_);
-                seg = segments_[i];
-            }
+        size_t total_segs = 0;
+        {
+            std::lock_guard<std::mutex> lock(segments_mutex_);
+            total_segs = segments_.size();
+        }
+        int active_workers = std::min<int>(max_parallel, static_cast<int>(total_segs));
+        if (active_workers < 1) active_workers = 1;
 
-            // Only skip if we KNOW the end byte AND have already downloaded past it
-            // end_byte == 0 means unknown-length stream — never skip these
-            int64_t seg_start = seg.start_byte + seg.downloaded_bytes;
-            if (seg.end_byte > 0 && seg_start > seg.end_byte) {
-                std::lock_guard<std::mutex> lock(segments_mutex_);
-                segments_[i].status = "done";
-                continue;
-            }
+        // Launch dynamic worker pool
+        worker_threads_.clear();
+        for (int w = 0; w < active_workers; ++w) {
+            worker_threads_.emplace_back([this, w, &queue_mutex, &piece_queue]() {
+                while (is_running_ && !is_paused_) {
+                    int piece_idx = -1;
+                    {
+                        std::lock_guard<std::mutex> lock(queue_mutex);
+                        if (piece_queue.empty()) {
+                            break;
+                        }
+                        piece_idx = piece_queue.front();
+                        piece_queue.pop();
+                    }
 
-            {
-                std::lock_guard<std::mutex> lock(segments_mutex_);
-                segments_[i].status = "downloading";
-            }
+                    StreamSegment seg;
+                    {
+                        std::lock_guard<std::mutex> lock(segments_mutex_);
+                        seg = segments_[piece_idx];
+                        segments_[piece_idx].status = "downloading";
+                        if (!adapters_.empty()) {
+                            segments_[piece_idx].bound_interface = adapters_[w % adapters_.size()].name;
+                            seg.bound_interface = segments_[piece_idx].bound_interface;
+                        }
+                    }
 
-            worker_threads_.emplace_back([this, i, seg, seg_start]() {
-                download_segment(static_cast<int>(i), seg_start, seg.end_byte, seg.bound_interface);
+                    int64_t seg_start = seg.start_byte + seg.downloaded_bytes;
+                    int64_t seg_end = seg.end_byte;
+
+                    download_segment(piece_idx, seg_start, seg_end, seg.bound_interface);
+
+                    bool piece_done = false;
+                    bool piece_err = false;
+                    {
+                        std::lock_guard<std::mutex> lock(segments_mutex_);
+                        if (segments_[piece_idx].status == "done") {
+                            piece_done = true;
+                        } else if (segments_[piece_idx].status == "error") {
+                            piece_err = true;
+                        }
+                    }
+
+                    if (piece_done) {
+                        // Persist piece completion immediately to SQLite
+                        if (db_) {
+                            db_->save_segments(record_.id, get_segments());
+                        }
+                    } else if (piece_err && is_running_ && !is_paused_) {
+                        // Transient chunk error: re-queue piece so it retries
+                        std::lock_guard<std::mutex> lock(queue_mutex);
+                        piece_queue.push(piece_idx);
+                        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                    }
+                }
             });
         }
 
-        // Monitoring loop (calculates live speed, updates DB, and notifies GUI)
+        // Monitoring loop (calculates smooth speed, updates DB, and notifies GUI)
         int64_t prev_downloaded = total_downloaded_.load();
         int persist_counter = 0;
+        double smoothed_speed = 0.0;
 
         while (is_running_ && !is_paused_) {
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -516,12 +588,27 @@ void DownloadTask::run() {
             int64_t delta = current - prev_downloaded;
             prev_downloaded = current;
 
+            // Instantaneous speed over 500ms
+            double instant_bps = (delta > 0) ? static_cast<double>(delta * 2) : 0.0;
+
+            // Exponential Moving Average (EMA) with alpha = 0.22 (smooth ~2.5s time window)
+            if (smoothed_speed <= 0.0 && instant_bps > 0.0) {
+                smoothed_speed = instant_bps;
+            } else if (instant_bps > 0.0) {
+                double alpha = 0.22;
+                smoothed_speed = (alpha * instant_bps) + ((1.0 - alpha) * smoothed_speed);
+            } else {
+                // If delta is momentarily 0 (TCP buffer flush latency), decay smoothly rather than dropping to 0
+                smoothed_speed *= 0.75;
+                if (smoothed_speed < 1024.0) smoothed_speed = 0.0;
+            }
+
             record_.downloaded_size = current;
-            record_.speed_bps = (delta > 0) ? (delta * 2) : 0; // sampled every 500ms
+            record_.speed_bps = static_cast<int64_t>(smoothed_speed);
             record_.progress = (record_.total_size > 0) ? (static_cast<double>(current) / record_.total_size * 100.0) : 0.0;
             if (record_.progress > 100.0) record_.progress = 100.0;
 
-            if (record_.speed_bps > 0 && record_.total_size > current) {
+            if (record_.speed_bps > 1024 && record_.total_size > current) {
                 int64_t remaining_bytes = record_.total_size - current;
                 int64_t secs = remaining_bytes / record_.speed_bps;
                 int h = static_cast<int>(secs / 3600);
@@ -530,6 +617,8 @@ void DownloadTask::run() {
                 char buf[32];
                 snprintf(buf, sizeof(buf), "%02d:%02d:%02d", h, m, s);
                 record_.eta = buf;
+            } else if (record_.status == "completed") {
+                record_.eta = "00:00:00";
             } else {
                 record_.eta = "--:--:--";
             }
@@ -567,6 +656,15 @@ void DownloadTask::run() {
                             all_done = false;
                         }
                     }
+                }
+            }
+
+            // Check if piece queue still has remaining items
+            {
+                std::lock_guard<std::mutex> lock(queue_mutex);
+                if (!piece_queue.empty()) {
+                    all_done = false;
+                    any_downloading = true;
                 }
             }
 
@@ -1085,14 +1183,13 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
     CURLcode res = curl_easy_perform(curl);
     if (res != CURLE_OK && res != CURLE_WRITE_ERROR && !iface_name.empty() && !is_paused_ && is_running_) {
         // Fallback to default route if interface binding rejected
-        int64_t already = 0;
+        int64_t new_start = 0;
         {
             std::lock_guard<std::mutex> lock(segments_mutex_);
             if (segment_idx < static_cast<int>(segments_.size())) {
-                already = segments_[segment_idx].downloaded_bytes;
+                new_start = segments_[segment_idx].start_byte + segments_[segment_idx].downloaded_bytes;
             }
         }
-        int64_t new_start = start + already;
         if (supports_ranges_ && end > 0 && new_start <= end) {
             std::string range_str = std::to_string(new_start) + "-" + std::to_string(end);
             curl_easy_setopt(curl, CURLOPT_RANGE, range_str.c_str());
@@ -1106,6 +1203,11 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
 
     if (http_headers) {
         curl_slist_free_all(http_headers);
+    }
+
+    // Flush written chunk to physical disk to prevent corruption on interruption
+    if (fd >= 0) {
+        fsync(fd);
     }
 
     long http_code = 0;

@@ -35,6 +35,11 @@
    - **Site Grabber:** Asynchronous HTML crawler parsing video (`mp4`, `webm`, `m3u8`), audio (`mp3`, `flac`, `wav`), documents (`pdf`, `epub`), and archives (`zip`, `tar`, `dmg`) with batch queuing.
    - **Queue Scheduler:** Functional start/stop queue scheduler running as an automated background loop.
    - **Engine & Storage Safety:** Guarded NULL SQLite column reads, path traversal sanitization, graceful fallback from WAL to DELETE mode, and libcurl xferinfo cancellation.
-8. **Verification & Delivery:**
+8. **High-Speed Piece Engine, Anti-Throttling & Anti-Corruption:**
+   - **Adaptive Dynamic Piece Queue:** File partitioned into 100MB pieces for 2GB+ movies (64MB default, 16MB for smaller files).
+   - **Dynamic Worker Pool:** 8–16 concurrent connections continuously pull pieces from a central queue. When one chunk finishes, the worker immediately pulls the next chunk over a fresh TCP connection, preventing CDN throttling and worker dropout.
+   - **Persistence & Anti-Corruption:** Strict segment capacity bounding in `curl_write_callback` prevents boundary overflows. Each completed piece calls `fsync()` to physically commit to SSD/NVMe and saves immediately to SQLite. Resumed downloads lock completed pieces and resume interrupted chunks from the exact byte offset.
+   - **Speed Smoothing Engine:** Exponential Moving Average (EMA, $\alpha=0.22$) with gentle decay prevents false drops to 0 KB/s and erratic ETA jumps.
+9. **Verification & Delivery:**
    - Unit tests, regression tests, and protocol/E2E bonding tests passing 100% with exact SHA-256 integrity verification.
-   - Built and codesigned with 0 errors into `/Applications/Universal Download Manager.app`.
+   - Built, codesigned, DMG created (`build/UniversalDownloaderManager.dmg`), and replaced cleanly into `/Applications/Universal Download Manager.app`.
