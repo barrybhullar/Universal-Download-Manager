@@ -122,9 +122,9 @@ static inline NSString* toNSString(const std::string& str) {
             }
         }
 
-        // Set destination folder based on detected category
+        // Set destination folder based on detected category inside UDM Downloads
         NSString* homeDir = NSHomeDirectory();
-        NSString* catFolder = [homeDir stringByAppendingPathComponent:[NSString stringWithFormat:@"Downloads/%@", detectedCat]];
+        NSString* catFolder = [homeDir stringByAppendingPathComponent:[NSString stringWithFormat:@"Downloads/UDM Downloads/%@", detectedCat]];
         _destDir = toCppString(catFolder);
         try {
             std::filesystem::create_directories(_destDir);
@@ -202,6 +202,7 @@ static inline NSString* toNSString(const std::string& str) {
     [_categoryPopUp addItemsWithTitles:@[@"Video", @"Audio", @"Compressed", @"Documents", @"Programs", @"General"]];
     _categoryPopUp.target = self;
     _categoryPopUp.action = @selector(onCategoryChanged:);
+    _categoryPopUp.toolTip = @"Select category for automatic folder routing inside UDM Downloads";
     [_categoryPopUp selectItemWithTitle:detectedCat];
     [cv addSubview:_categoryPopUp];
 
@@ -225,6 +226,7 @@ static inline NSString* toNSString(const std::string& str) {
     _destDirField.drawsBackground = YES;
     _destDirField.editable = YES;
     _destDirField.selectable = YES;
+    _destDirField.toolTip = @"Target destination directory for this download";
     [cv addSubview:_destDirField];
 
     NSButton* browseBtn = [[NSButton alloc] initWithFrame:NSMakeRect(444, 84, 96, 26)];
@@ -232,6 +234,7 @@ static inline NSString* toNSString(const std::string& str) {
     browseBtn.bezelStyle = NSBezelStyleRounded;
     browseBtn.target = self;
     browseBtn.action = @selector(onBrowseClicked);
+    browseBtn.toolTip = @"Choose a custom folder on your Mac";
     [cv addSubview:browseBtn];
 
     // File size row
@@ -261,6 +264,7 @@ static inline NSString* toNSString(const std::string& str) {
     _cancelBtn.bezelStyle = NSBezelStyleRounded;
     _cancelBtn.target = self;
     _cancelBtn.action = @selector(onCancelClicked);
+    _cancelBtn.toolTip = @"Cancel and dismiss this download request";
     [cv addSubview:_cancelBtn];
 
     _laterBtn = [[NSButton alloc] initWithFrame:NSMakeRect(280, 14, 130, 32)];
@@ -268,6 +272,7 @@ static inline NSString* toNSString(const std::string& str) {
     _laterBtn.bezelStyle = NSBezelStyleRounded;
     _laterBtn.target = self;
     _laterBtn.action = @selector(onLaterClicked);
+    _laterBtn.toolTip = @"Save to download queue without starting transfer immediately";
     [cv addSubview:_laterBtn];
 
     _startBtn = [[NSButton alloc] initWithFrame:NSMakeRect(414, 14, 130, 32)];
@@ -276,6 +281,7 @@ static inline NSString* toNSString(const std::string& str) {
     _startBtn.keyEquivalent = @"\r";
     _startBtn.target = self;
     _startBtn.action = @selector(onStartClicked);
+    _startBtn.toolTip = @"Start accelerated download immediately";
     [cv addSubview:_startBtn];
 }
 
@@ -286,7 +292,7 @@ static inline NSString* toNSString(const std::string& str) {
         [_categoryPopUp selectItemWithTitle:cat];
         
         NSString* homeDir = NSHomeDirectory();
-        NSString* newDir = [homeDir stringByAppendingPathComponent:[NSString stringWithFormat:@"Downloads/%@", cat]];
+        NSString* newDir = [homeDir stringByAppendingPathComponent:[NSString stringWithFormat:@"Downloads/UDM Downloads/%@", cat]];
         _destDirField.stringValue = newDir;
     }
 }
@@ -331,7 +337,7 @@ static inline NSString* toNSString(const std::string& str) {
     if (!selectedCat) return;
 
     NSString* homeDir = NSHomeDirectory();
-    NSString* newDir = [homeDir stringByAppendingPathComponent:[NSString stringWithFormat:@"Downloads/%@", selectedCat]];
+    NSString* newDir = [homeDir stringByAppendingPathComponent:[NSString stringWithFormat:@"Downloads/UDM Downloads/%@", selectedCat]];
     _destDirField.stringValue = newDir;
     try {
         std::filesystem::create_directories(toCppString(newDir));

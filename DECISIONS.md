@@ -34,3 +34,21 @@
   3. Prohibit mid-stream truncation of active worker ranges; idle workers wait or pick up truly failed chunks.
   4. Wrap SQLite segment persistence in `BEGIN IMMEDIATE TRANSACTION` / `COMMIT`, debounced asynchronously to the monitoring loop.
   5. Share open file descriptor across worker `pwrite` calls, eliminating per-chunk file open/close and blocking `fsync`.
+
+### ADR-005: Chrome Extension Download Interception via `onDeterminingFilename`
+- **Date**: 2026-10-21
+- **Status**: Accepted
+- **Context**: When a user clicked to download a file, UDM's confirmation window opened, but the browser simultaneously prompted its own "Save As" window or continued downloading in the browser.
+- **Decision**: Register `chrome.downloads.onDeterminingFilename` in `extension/background.js`. When a download is captured or sent to UDM, immediately call `chrome.downloads.cancel(downloadItem.id)` and `chrome.downloads.erase({id: downloadItem.id})` before Chrome displays the file picker or writes bytes to disk.
+
+### ADR-006: Auto-Pruning of Externally Deleted Downloads
+- **Date**: 2026-10-21
+- **Status**: Accepted
+- **Context**: When files were moved to Trash or deleted in Finder, completed entries remained in UDM's table view.
+- **Decision**: Add periodic disk verification in `refreshDownloads`. For completed downloads, if `std::filesystem::exists(full_path)` is false, automatically call `_orchestrator->delete_download(id, false)` to keep the UI in sync with the filesystem.
+
+### ADR-007: Categorized Storage Hierarchy in `~/Downloads/UDM Downloads`
+- **Date**: 2026-10-21
+- **Status**: Accepted
+- **Context**: User requested automatic organization into a dedicated "UDM Downloads" folder partitioned by category (Documents, Video, Audio, Compressed, Programs, Torrents).
+- **Decision**: Set default base download path to `~/Downloads/UDM Downloads`. Automatically append the detected category subfolder and ensure directory existence prior to file allocation.

@@ -369,40 +369,105 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     youtubeStreams.delete(tabId);
 });
 
-// 4. Intercept browser downloads if matching capture_file_types or auto-capture enabled
-chrome.downloads.onCreated.addListener(async (downloadItem) => {
-    const { autoCapture, capture_file_types } = await chrome.storage.local.get({
-        autoCapture: false,
-        capture_file_types: 'EXE ZIP RAR 7Z DMG ISO TAR GZ PKG BIN APK MSI PDF DOC DOCX XLS XLSX PPT PPTX TORRENT'
-    });
+// Set of downloads cancelled by UDM to prevent duplicate browser save prompts
+const cancelledDownloadIds = new Set();
+const activeUdmUrls = new Map();
 
-    const url = downloadItem.finalUrl || downloadItem.url;
-    if (!url || url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('chrome-extension:')) return;
+const DEFAULT_CAPTURE_EXTS = 'EXE ZIP RAR 7Z DMG ISO TAR GZ PKG BIN APK MSI PDF DOC DOCX XLS XLSX PPT PPTX TORRENT MKV MP4 AVI MOV WEBM FLV M4V MP3 FLAC WAV AAC OGG M4A';
+
+// Helper to determine if a downloadItem matches UDM capture criteria
+function shouldCaptureDownload(downloadItem, autoCapture, captureFileTypes) {
+    const url = downloadItem.finalUrl || downloadItem.url || '';
+    if (!url || url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('chrome-extension:')) {
+        return false;
+    }
+
+    // Check if this URL was recently sent to UDM
+    const now = Date.now();
+    for (const [u, ts] of activeUdmUrls.entries()) {
+        if (now - ts > 15000) activeUdmUrls.delete(u);
+        else if (u === url || url.startsWith(u) || u.startsWith(url)) {
+            return true;
+        }
+    }
+
+    if (autoCapture) return true;
 
     let fn = (downloadItem.filename || '').split(/[/\\\\]/).pop().toLowerCase();
     let urlPath = url.split('?')[0].toLowerCase();
+    const exts = (captureFileTypes || DEFAULT_CAPTURE_EXTS).toLowerCase().split(/\s+/).filter(Boolean);
+    return exts.some(ext => fn.endsWith('.' + ext) || urlPath.endsWith('.' + ext));
+}
 
-    // Check if filename or URL matches any extension in user's capture_file_types
-    const exts = (capture_file_types || '').toLowerCase().split(/\s+/).filter(Boolean);
-    const matchesExt = exts.some(ext => fn.endsWith('.' + ext) || urlPath.endsWith('.' + ext));
+// 4a. Intercept in onDeterminingFilename: this PREVENTS Chrome from showing the native "Save As" dialog!
+if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
+    chrome.downloads.onDeterminingFilename.addListener(async (downloadItem, suggest) => {
+        const { autoCapture, capture_file_types } = await chrome.storage.local.get({
+            autoCapture: true,
+            capture_file_types: DEFAULT_CAPTURE_EXTS
+        });
 
-    if (!matchesExt && !autoCapture) return;
+        const isAppRunning = await checkAppHealth();
+        if (!isAppRunning) {
+            suggest();
+            return;
+        }
+
+        if (shouldCaptureDownload(downloadItem, autoCapture, capture_file_types)) {
+            cancelledDownloadIds.add(downloadItem.id);
+            try {
+                chrome.downloads.cancel(downloadItem.id, () => {
+                    chrome.downloads.erase({ id: downloadItem.id });
+                });
+            } catch (_) {}
+
+            const url = downloadItem.finalUrl || downloadItem.url;
+            let origFn = downloadItem.filename || '';
+            if (origFn.includes('/') || origFn.includes('\\')) {
+                origFn = origFn.split(/[/\\]/).pop();
+            }
+            const sizeBytes = downloadItem.fileSize || downloadItem.totalBytes || downloadItem.sizeBytes || 0;
+            await sendDownloadToApp(url, origFn, sizeBytes, url.split('?')[0]);
+            return false; // Do not proceed with browser download
+        }
+
+        suggest();
+    });
+}
+
+// 4b. Also catch in onCreated as fallback for immediate cancellation
+chrome.downloads.onCreated.addListener(async (downloadItem) => {
+    if (cancelledDownloadIds.has(downloadItem.id)) {
+        try {
+            chrome.downloads.cancel(downloadItem.id);
+            chrome.downloads.erase({ id: downloadItem.id });
+        } catch (_) {}
+        return;
+    }
+
+    const { autoCapture, capture_file_types } = await chrome.storage.local.get({
+        autoCapture: true,
+        capture_file_types: DEFAULT_CAPTURE_EXTS
+    });
 
     const isAppRunning = await checkAppHealth();
     if (!isAppRunning) return;
 
-    // Cancel Chrome download and forward to UDM
-    try {
-        await chrome.downloads.cancel(downloadItem.id);
-        await chrome.downloads.erase({ id: downloadItem.id });
-    } catch (_) { }
+    if (shouldCaptureDownload(downloadItem, autoCapture, capture_file_types)) {
+        cancelledDownloadIds.add(downloadItem.id);
+        try {
+            await chrome.downloads.cancel(downloadItem.id);
+            await chrome.downloads.erase({ id: downloadItem.id });
+        } catch (_) {}
 
-    let origFn = downloadItem.filename || '';
-    if (origFn.includes('/') || origFn.includes('\\')) {
-        origFn = origFn.split(/[/\\]/).pop();
+        const url = downloadItem.finalUrl || downloadItem.url;
+        let origFn = downloadItem.filename || '';
+        if (origFn.includes('/') || origFn.includes('\\')) {
+            origFn = origFn.split(/[/\\]/).pop();
+        }
+        const sizeBytes = downloadItem.fileSize || downloadItem.totalBytes || downloadItem.sizeBytes || 0;
+        await sendDownloadToApp(url, origFn, sizeBytes, url.split('?')[0]);
     }
-    const sizeBytes = downloadItem.fileSize || downloadItem.totalBytes || downloadItem.sizeBytes || 0;
-    await sendDownloadToApp(url, origFn, sizeBytes, urlPath);
 });
 
 // URL debounce cache to prevent duplicate download triggers
@@ -412,6 +477,8 @@ const recentSentUrls = new Map();
 async function sendDownloadToApp(url, filename = '', sizeBytes = 0, pageUrl = '') {
     if (!url) return { success: false, error: 'Empty URL' };
     const now = Date.now();
+    activeUdmUrls.set(url, now);
+
     const lastSent = recentSentUrls.get(url);
     if (lastSent && (now - lastSent) < 5000) {
         console.log('[UDM] Debounced duplicate download request within 5s:', url);

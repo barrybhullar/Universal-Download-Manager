@@ -442,13 +442,14 @@
 
     // FIX: Use NSView container + transparent NSButton (full-size clickable overlay)
     // NSImageView and NSTextField are placed as siblings to the button so they render
-    auto addSquareBtn = ^(NSString* label, NSString* symbolName, NSColor* iconColor, SEL action) {
+    auto addSquareBtn = ^(NSString* label, NSString* fullTitle, NSString* symbolName, NSColor* iconColor, SEL action) {
 
         // 1. Outer container NSView
         NSView* container = [[NSView alloc] initWithFrame:NSMakeRect(curX, 4, btnW, btnH)];
         container.wantsLayer = YES;
         container.layer.cornerRadius = 5;
         container.layer.backgroundColor = [[NSColor clearColor] CGColor];
+        container.toolTip = fullTitle;
 
         // 2. SF Symbol image — top portion, pixel-perfect centred
         NSImageView* imgView = [[NSImageView alloc] initWithFrame:NSMakeRect(0, 20, btnW, 32)];
@@ -477,6 +478,7 @@
         lbl.drawsBackground = NO;
         lbl.textColor      = [NSColor labelColor];
         lbl.lineBreakMode  = NSLineBreakByTruncatingTail;
+        lbl.toolTip        = fullTitle;
         [container addSubview:lbl];
 
         // 4. Transparent full-size NSButton on top to handle clicks + hover
@@ -488,6 +490,7 @@
         btn.action     = action;
         btn.wantsLayer = YES;
         btn.layer.backgroundColor = [[NSColor clearColor] CGColor];
+        btn.toolTip    = fullTitle;
         [container addSubview:btn];
 
         // Hover: lighten background on mouseEntered
@@ -511,28 +514,28 @@
         curX += 8;
     };
 
-    addSquareBtn(@"Add URL",     @"plus.circle.fill",       [NSColor colorWithRed:0.18 green:0.75 blue:0.45 alpha:1.0], @selector(onAddDownloadClicked));
-    addSquareBtn(@"Resume",      @"play.circle.fill",        [NSColor colorWithRed:0.10 green:0.65 blue:0.30 alpha:1.0], @selector(onResumeSelectedClicked));
-    addSquareBtn(@"Stop",        @"stop.circle.fill",        [NSColor colorWithRed:0.95 green:0.35 blue:0.10 alpha:1.0], @selector(onPauseSelectedClicked));
-    addSquareBtn(@"Stop All",    @"hand.raised.fill",        [NSColor colorWithRed:0.88 green:0.18 blue:0.18 alpha:1.0], @selector(onPauseAllClicked));
+    addSquareBtn(@"Add URL",     @"Add URL — Download new file, torrent, or video stream", @"plus.circle.fill",       [NSColor colorWithRed:0.18 green:0.75 blue:0.45 alpha:1.0], @selector(onAddDownloadClicked));
+    addSquareBtn(@"Resume",      @"Resume — Resume selected paused download", @"play.circle.fill",        [NSColor colorWithRed:0.10 green:0.65 blue:0.30 alpha:1.0], @selector(onResumeSelectedClicked));
+    addSquareBtn(@"Stop",        @"Stop — Pause selected active download", @"stop.circle.fill",        [NSColor colorWithRed:0.95 green:0.35 blue:0.10 alpha:1.0], @selector(onPauseSelectedClicked));
+    addSquareBtn(@"Stop All",    @"Stop All — Pause all running downloads", @"hand.raised.fill",        [NSColor colorWithRed:0.88 green:0.18 blue:0.18 alpha:1.0], @selector(onPauseAllClicked));
     addSep();
-    addSquareBtn(@"Delete",      @"trash.fill",              [NSColor colorWithRed:0.45 green:0.55 blue:0.65 alpha:1.0], @selector(onDeleteClicked));
-    addSquareBtn(@"Delete C...", @"xmark.bin.fill",          [NSColor colorWithRed:0.88 green:0.22 blue:0.42 alpha:1.0], @selector(onDeleteCompletedClicked));
+    addSquareBtn(@"Delete",      @"Delete — Remove selected download from list", @"trash.fill",              [NSColor colorWithRed:0.45 green:0.55 blue:0.65 alpha:1.0], @selector(onDeleteClicked));
+    addSquareBtn(@"Delete C...", @"Delete Completed — Remove all completed downloads from list", @"xmark.bin.fill",          [NSColor colorWithRed:0.88 green:0.22 blue:0.42 alpha:1.0], @selector(onDeleteCompletedClicked));
     addSep();
-    addSquareBtn(@"Open Folder", @"folder.fill",             [NSColor colorWithRed:0.25 green:0.65 blue:0.95 alpha:1.0], @selector(onOpenFolderClicked));
+    addSquareBtn(@"Open Folder", @"Open Folder — Reveal downloaded file in Finder", @"folder.fill",             [NSColor colorWithRed:0.25 green:0.65 blue:0.95 alpha:1.0], @selector(onOpenFolderClicked));
     addSep();
-    addSquareBtn(@"Options",     @"gearshape.fill",          [NSColor colorWithRed:0.55 green:0.28 blue:0.88 alpha:1.0], @selector(onPreferencesClicked));
-    addSquareBtn(@"Scheduler",   @"clock.fill",              [NSColor colorWithRed:0.90 green:0.30 blue:0.42 alpha:1.0], @selector(onSchedulerClicked));
+    addSquareBtn(@"Options",     @"Options — Settings, network bonding & preferences", @"gearshape.fill",          [NSColor colorWithRed:0.55 green:0.28 blue:0.88 alpha:1.0], @selector(onPreferencesClicked));
+    addSquareBtn(@"Scheduler",   @"Scheduler — Set download timers and queue rules", @"clock.fill",              [NSColor colorWithRed:0.90 green:0.30 blue:0.42 alpha:1.0], @selector(onSchedulerClicked));
     addSep();
-    addSquareBtn(@"Start Qu...", @"arrow.down.circle.fill",  [NSColor colorWithRed:0.12 green:0.56 blue:0.88 alpha:1.0], @selector(onStartQueueClicked));
-    addSquareBtn(@"Stop Qu...",  @"stop.circle.fill",        [NSColor colorWithRed:0.85 green:0.15 blue:0.38 alpha:1.0], @selector(onStopQueueClicked));
+    addSquareBtn(@"Start Qu...", @"Start Queue — Start downloading all queued tasks", @"arrow.down.circle.fill",  [NSColor colorWithRed:0.12 green:0.56 blue:0.88 alpha:1.0], @selector(onStartQueueClicked));
+    addSquareBtn(@"Stop Qu...",  @"Stop Queue — Stop and pause all queued tasks", @"stop.circle.fill",        [NSColor colorWithRed:0.85 green:0.15 blue:0.38 alpha:1.0], @selector(onStopQueueClicked));
     addSep();
-    addSquareBtn(@"Grabber",     @"network",                 [NSColor colorWithRed:0.08 green:0.62 blue:0.88 alpha:1.0], @selector(onGrabberClicked));
-
+    addSquareBtn(@"Grabber",     @"Site Grabber — Batch download media from webpage", @"network",                 [NSColor colorWithRed:0.08 green:0.62 blue:0.88 alpha:1.0], @selector(onGrabberClicked));
 
     // Search Field
     NSSearchField* search = [[NSSearchField alloc] initWithFrame:NSMakeRect(window.contentView.bounds.size.width - 175, 24, 162, 26)];
     search.autoresizingMask = NSViewMinXMargin;
+    search.toolTip = @"Search downloads by filename or URL";
     search.placeholderString = @"Search downloads...";
     search.delegate = self;
     [header addSubview:search];
@@ -720,6 +723,29 @@
                 }
             }
             _lastKnownStatuses[dl.id] = dl.status;
+        }
+    }
+
+    // Auto-prune completed downloads whose files were deleted externally from disk
+    static int check_deleted_counter = 0;
+    if (++check_deleted_counter % 2 == 0) {
+        std::vector<std::string> deleted_ids;
+        for (const auto& dl : _allDownloads) {
+            if (dl.status == "completed" && !dl.filename.empty() && !dl.destination_dir.empty()) {
+                std::string full_path = dl.destination_dir + "/" + dl.filename;
+                std::error_code ec;
+                if (!std::filesystem::exists(full_path, ec)) {
+                    deleted_ids.push_back(dl.id);
+                }
+            }
+        }
+        if (!deleted_ids.empty()) {
+            for (const auto& id : deleted_ids) {
+                _orchestrator->delete_download(id, false);
+                _seenDownloadIds.erase(id);
+                _lastKnownStatuses.erase(id);
+            }
+            _allDownloads = _orchestrator->get_all_downloads();
         }
     }
 
@@ -1768,6 +1794,7 @@
             else if (fid >= 1 && fid <= 6 && static_cast<int>(turbobond::Orchestrator::get_category(dl.filename)) == fid) count++;
         }
         badge.stringValue = [NSString stringWithFormat:@"%d", count];
+        cell.toolTip = [NSString stringWithFormat:@"Category: %@ (%d files)", item.name, count];
         return cell;
     }
 
@@ -1816,6 +1843,11 @@
         tf.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
         tf.textColor = [NSColor labelColor];
 
+        NSString* nameTip = [NSString stringWithFormat:@"File: %s\nFolder: %s\nStatus: %s (%.1f%%)",
+                             dl.filename.c_str(), dl.destination_dir.c_str(), dl.status.c_str(), dl.progress];
+        cell.toolTip = nameTip;
+        tf.toolTip = nameTip;
+
         NSString* ext = [[NSString stringWithUTF8String:dl.filename.c_str()] pathExtension].lowercaseString;
         NSString* sym = @"doc.fill";
         NSColor* iconColor = [NSColor secondaryLabelColor];
@@ -1851,6 +1883,10 @@
         tf.stringValue = [NSString stringWithFormat:@"%.2f MB", mb];
         tf.font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
         tf.textColor = [NSColor secondaryLabelColor];
+        NSString* sizeTip = [NSString stringWithFormat:@"Size: %.2f MB (%lld bytes)\nDownloaded: %.2f MB",
+                            mb, dl.total_size, static_cast<double>(dl.downloaded_size) / (1024.0 * 1024.0)];
+        cell.toolTip = sizeTip;
+        tf.toolTip = sizeTip;
     } else if ([identifier isEqualToString:@"status"]) {
         IDMTableCellProgressBar* prog = [cell viewWithTag:300];
         if (prog) {
@@ -1868,11 +1904,19 @@
             }
             [prog setNeedsDisplay:YES];
         }
+        NSString* statusTip = [NSString stringWithFormat:@"Status: %s\nProgress: %.2f%%\nDownloaded: %.2f MB of %.2f MB",
+                              dl.status.c_str(), dl.progress,
+                              static_cast<double>(dl.downloaded_size) / (1024.0 * 1024.0),
+                              static_cast<double>(dl.total_size) / (1024.0 * 1024.0)];
+        cell.toolTip = statusTip;
     } else if ([identifier isEqualToString:@"eta"]) {
         NSTextField* tf = cell.textField;
         tf.stringValue = [NSString stringWithUTF8String:dl.eta.c_str()];
         tf.font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
         tf.textColor = [NSColor labelColor];
+        NSString* etaTip = [NSString stringWithFormat:@"Estimated Time Remaining: %s", dl.eta.c_str()];
+        cell.toolTip = etaTip;
+        tf.toolTip = etaTip;
     } else if ([identifier isEqualToString:@"speed"]) {
         NSTextField* tf = cell.textField;
         if (dl.status == "completed") {
@@ -1891,16 +1935,25 @@
             tf.textColor = (dl.speed_bps > 0) ? [NSColor systemGreenColor] : [NSColor secondaryLabelColor];
         }
         tf.font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightSemibold];
+        NSString* speedTip = [NSString stringWithFormat:@"Current Speed: %s (%lld bytes/sec)", tf.stringValue.UTF8String, dl.speed_bps];
+        cell.toolTip = speedTip;
+        tf.toolTip = speedTip;
     } else if ([identifier isEqualToString:@"date"]) {
         NSTextField* tf = cell.textField;
         tf.stringValue = [NSString stringWithUTF8String:dl.created_at.c_str()];
         tf.font = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
         tf.textColor = [NSColor secondaryLabelColor];
+        NSString* dateTip = [NSString stringWithFormat:@"Added on: %s", dl.created_at.c_str()];
+        cell.toolTip = dateTip;
+        tf.toolTip = dateTip;
     } else if ([identifier isEqualToString:@"url"]) {
         NSTextField* tf = cell.textField;
         tf.stringValue = [NSString stringWithUTF8String:dl.source_url.c_str()];
         tf.font = [NSFont systemFontOfSize:10 weight:NSFontWeightRegular];
         tf.textColor = [NSColor secondaryLabelColor];
+        NSString* urlTip = [NSString stringWithFormat:@"Source URL:\n%s", dl.source_url.c_str()];
+        cell.toolTip = urlTip;
+        tf.toolTip = urlTip;
     }
 
     return cell;

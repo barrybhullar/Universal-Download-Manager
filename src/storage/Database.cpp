@@ -19,9 +19,9 @@ static std::string get_default_download_path() {
         if (pw) home = pw->pw_dir;
     }
     if (home) {
-        return std::string(home) + "/Downloads";
+        return std::string(home) + "/Downloads/UDM Downloads";
     }
-    return "/tmp";
+    return "/tmp/UDM Downloads";
 }
 
 Database::Database(const std::string& db_path) : db_path_(db_path) {}
@@ -357,7 +357,14 @@ AppSettings Database::get_settings() {
     while (sqlite3_step(stmt) == SQLITE_ROW) {
         std::string k = safe_text(stmt, 0);
         std::string v = safe_text(stmt, 1);
-        if (k == "default_download_dir" && !v.empty()) s.default_download_dir = v;
+        if (k == "default_download_dir" && !v.empty()) {
+            const char* home = getenv("HOME");
+            if (home && (v == std::string(home) + "/Downloads" || v == std::string(home) + "/Downloads/")) {
+                s.default_download_dir = std::string(home) + "/Downloads/UDM Downloads";
+            } else {
+                s.default_download_dir = v;
+            }
+        }
         else if (k == "max_connections") {
             try {
                 int mc = std::stoi(v);

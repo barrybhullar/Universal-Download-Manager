@@ -219,6 +219,7 @@
     _detailsBtn.bezelStyle = NSBezelStyleRounded;
     _detailsBtn.target = self;
     _detailsBtn.action = @selector(onToggleDetailsClicked);
+    _detailsBtn.toolTip = @"Toggle connection stream view and download chunk map";
     [tabViewContent addSubview:_detailsBtn];
 
     _openFolderBtn = [[NSButton alloc] initWithFrame:NSMakeRect(260, 4, 96, 24)];
@@ -227,6 +228,7 @@
     _openFolderBtn.target = self;
     _openFolderBtn.action = @selector(onOpenFolderClicked);
     _openFolderBtn.hidden = YES;
+    _openFolderBtn.toolTip = @"Reveal downloaded file in Finder";
     [tabViewContent addSubview:_openFolderBtn];
 
     _pauseBtn = [[NSButton alloc] initWithFrame:NSMakeRect(360, 4, 80, 24)];
@@ -234,6 +236,7 @@
     _pauseBtn.bezelStyle = NSBezelStyleRounded;
     _pauseBtn.target = self;
     _pauseBtn.action = @selector(onPauseClicked);
+    _pauseBtn.toolTip = @"Pause or resume this download";
     [tabViewContent addSubview:_pauseBtn];
 
     _cancelBtn = [[NSButton alloc] initWithFrame:NSMakeRect(444, 4, 80, 24)];
@@ -241,6 +244,7 @@
     _cancelBtn.bezelStyle = NSBezelStyleRounded;
     _cancelBtn.target = self;
     _cancelBtn.action = @selector(onCancelClicked);
+    _cancelBtn.toolTip = @"Cancel and stop this download";
     [tabViewContent addSubview:_cancelBtn];
 
     // Details Container (Revealed when _detailsExpanded is YES)

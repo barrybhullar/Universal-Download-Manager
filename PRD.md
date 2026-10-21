@@ -12,8 +12,14 @@ Users reported three core issues impacting daily use:
 - **US-2 (Duplicate Conflict Resolution)**: As a user, when I add an existing download or target an existing file, UDM must warn me and provide options to: (1) Replace/Download Again, (2) Auto-Rename (e.g., `file (1).mp4`), (3) Reveal existing file in Finder, or (4) Cancel.
 - **US-3 (Instant Folder & File Access)**: As a user, clicking "Open Containing Folder" (via context menu, toolbar, or popout dialog) must immediately reveal the file highlighted in Finder. Clicking "Open File" must launch the file in its default system viewer.
 - **US-4 (Sustained High-Speed HTTP Downloads & No Mid-Stream Drop)**: As a user, downloads starting at line speed (~150 MB/s) must sustain high speed without crashing or dropping to 20–30 MB/s at ~25% or stalling at 98–100%. TCP connections must stay warm across sequential pieces without interface thrashing or mid-stream socket aborts.
+- **US-5 (Browser Download Cancellation & Sync)**: When a download is captured by UDM, the browser extension must cancel the native browser download and prevent Chrome/Edge from simultaneously prompting the native "Save As" dialog or downloading the file twice.
+- **US-6 (Auto-Remove Deleted Files)**: If a downloaded file is deleted from its disk path (e.g. moved to Trash or deleted in Finder), UDM must detect this and automatically remove the completed download record from the software table.
+- **US-7 (Hover Tooltips for Full Feature Titles)**: When hovering over toolbar buttons (especially truncated buttons like "Delete C...", "Start Qu...", "Stop Qu...") or table cells with long filenames/paths/URLs, native macOS tooltips must pop up showing the full feature name and detailed explanation.
+- **US-8 (Categorized Storage in UDM Downloads)**: Downloaded files must default into `~/Downloads/UDM Downloads/<Category>` (e.g., `Video`, `Audio`, `Documents`, `Compressed`, `Programs`, `Torrents`), automatically chosen by UDM based on file type.
+- **US-9 (Master Architecture & Clone Blueprint)**: Create a standalone master Markdown document (`UDM_MASTER_ARCHITECTURE_AND_CLONE_GUIDE.md`) explaining the full system architecture, network bonding, extension bridge, database, and UI so anyone can clone or understand the app in the future.
 
 ### 3. Out of Scope
+- Modifying download speed-related code in `DownloadTask.cpp` (speed is verified perfect; must preserve all network optimizations).
 - Rewriting the entire application from C++/Objective-C into Swift.
 - Bypassing DRM-protected content (e.g. Widevine L1).
 
@@ -28,5 +34,10 @@ Users reported three core issues impacting daily use:
 - [x] Sustained high-speed downloads: workers stay pinned to dedicated network adapters to prevent socket teardown.
 - [x] No mid-stream segment splitting thrash or premature curl handle recycling.
 - [x] Batched SQLite persistence inside transactions; non-blocking worker threads.
+- [x] Browser extension cancels native browser downloads via `onDeterminingFilename` to eliminate duplicate download prompts.
+- [x] Auto-remove missing files: files deleted from disk are automatically cleared from the UDM download list.
+- [x] Full feature title tooltips appear on hover for all toolbar buttons, options, and table cells.
+- [x] Default download directory is `~/Downloads/UDM Downloads/<Category>`, automatically classified by file extension.
+- [x] Standalone `UDM_MASTER_ARCHITECTURE_AND_CLONE_GUIDE.md` blueprint document created.
 - [x] Unit and audit regression tests pass 100%.
 - [x] Application bundle and DMG rebuilt and cleanly installed to `/Applications/Universal Download Manager.app`.

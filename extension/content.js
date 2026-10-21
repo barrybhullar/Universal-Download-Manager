@@ -27,11 +27,11 @@
         }
     }
 
-    // Load user settings
-    let cachedCaptureTypes = ['exe', 'zip', 'rar', '7z', 'dmg', 'iso', 'tar', 'gz', 'pkg', 'bin', 'apk', 'msi', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'torrent'];
+    // Load user settings with full media and document extensions
+    let cachedCaptureTypes = ['exe', 'zip', 'rar', '7z', 'dmg', 'iso', 'tar', 'gz', 'pkg', 'bin', 'apk', 'msi', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'torrent', 'mkv', 'mp4', 'avi', 'mov', 'webm', 'flv', 'm4v', 'mp3', 'flac', 'wav', 'aac', 'ogg', 'm4a'];
     chrome.storage.local.get({
         autoMediaPanel: true,
-        capture_file_types: 'EXE ZIP RAR 7Z DMG ISO TAR GZ PKG BIN APK MSI PDF DOC DOCX XLS XLSX PPT PPTX TORRENT'
+        capture_file_types: 'EXE ZIP RAR 7Z DMG ISO TAR GZ PKG BIN APK MSI PDF DOC DOCX XLS XLSX PPT PPTX TORRENT MKV MP4 AVI MOV WEBM FLV M4V MP3 FLAC WAV AAC OGG M4A'
     }, (res) => {
         isAutoCaptureEnabled = res.autoMediaPanel !== false;
         if (res.capture_file_types) {

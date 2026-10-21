@@ -59,3 +59,24 @@
   * Build DMG (`make dmg`)
   * Replace `/Applications/Universal Download Manager.app` (`make install`)
   * Codesign verification and user reminder.
+
+## Phase 7: Browser Cancellation, File Auto-Pruning, Hover Tooltips & Master Clone Guide
+- [x] In `extension/background.js`:
+  * Implement `chrome.downloads.onDeterminingFilename` to cancel browser download before Save As prompt.
+  * Add full media/doc extensions to default capture list (`MKV MP4 AVI MOV WEBM FLV M4V MP3 FLAC WAV AAC OGG M4A ZIP RAR 7Z TAR GZ ISO DMG PKG EXE MSI BIN APK DEB RPM PDF DOC DOCX XLS XLSX PPT PPTX TORRENT`).
+  * Prevent double download triggers between content script, popup, and native download manager.
+- [x] In `src/ui/MainWindow.mm`:
+  * Auto-prune deleted files: scan completed downloads in `refreshDownloads` and auto-delete if missing from disk.
+  * Add tooltips (`setToolTip:`) on all toolbar square buttons showing full title and description.
+  * Add tooltips on table view cells for full filename, file path, source URL, exact size, and status.
+- [x] In `src/storage/Database.cpp`, `src/core/Orchestrator.cpp`, `src/ui/DownloadConfirmationDialog.mm`:
+  * Set default download path to `~/Downloads/UDM Downloads`.
+  * Ensure automatic routing to `~/Downloads/UDM Downloads/<Category>` (Video, Audio, Documents, Compressed, Programs, Torrents, General).
+- [x] Create `UDM_MASTER_ARCHITECTURE_AND_CLONE_GUIDE.md`:
+  * Comprehensive single-file architecture documentation, reverse-engineering guide, protocol spec, and clone instructions.
+- [x] Verification Cascade:
+  * Run test suite (`make test`)
+  * Run clean build (`make clean && make all`)
+  * Build DMG (`make dmg`)
+  * Reinstall to `/Applications/Universal Download Manager.app` (`make install`)
+  * Codesign check and user reminder.
