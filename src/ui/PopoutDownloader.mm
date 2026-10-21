@@ -426,8 +426,13 @@
     _urlLabel.stringValue = [NSString stringWithUTF8String:target->source_url.c_str()];
 
     if (target->status == "downloading") {
-        _statusLabel.stringValue = @"Receiving data...";
-        _statusLabel.textColor = [NSColor colorWithCalibratedRed:0.0 green:0.35 blue:0.85 alpha:1.0];
+        if (target->eta.find("Finalizing") != std::string::npos || target->progress >= 99.8) {
+            _statusLabel.stringValue = (target->eta.find("Finalizing") != std::string::npos) ? @"Finalizing media..." : @"Assembling downloaded pieces...";
+            _statusLabel.textColor = [NSColor systemBlueColor];
+        } else {
+            _statusLabel.stringValue = @"Receiving data...";
+            _statusLabel.textColor = [NSColor colorWithCalibratedRed:0.0 green:0.35 blue:0.85 alpha:1.0];
+        }
         _pauseBtn.title = @"Pause";
         _pauseBtn.enabled = YES;
         _cancelBtn.title = @"Cancel";
@@ -457,12 +462,16 @@
     double d_mb = static_cast<double>(target->downloaded_size) / (1024.0 * 1024.0);
     _downloadedLabel.stringValue = [NSString stringWithFormat:@"%.3f MB ( %.2f %% )", d_mb, target->progress];
 
-    double speed_mb = static_cast<double>(target->speed_bps) / (1024.0 * 1024.0);
-    if (speed_mb >= 1.0) {
-        _speedLabel.stringValue = [NSString stringWithFormat:@"%.3f MB/sec", speed_mb];
+    if (target->status == "downloading" && target->eta.find("Finalizing") != std::string::npos) {
+        _speedLabel.stringValue = @"Finalizing...";
     } else {
-        double speed_kb = static_cast<double>(target->speed_bps) / 1024.0;
-        _speedLabel.stringValue = [NSString stringWithFormat:@"%.1f KB/sec", speed_kb];
+        double speed_mb = static_cast<double>(target->speed_bps) / (1024.0 * 1024.0);
+        if (speed_mb >= 1.0) {
+            _speedLabel.stringValue = [NSString stringWithFormat:@"%.3f MB/sec", speed_mb];
+        } else {
+            double speed_kb = static_cast<double>(target->speed_bps) / 1024.0;
+            _speedLabel.stringValue = [NSString stringWithFormat:@"%.1f KB/sec", speed_kb];
+        }
     }
 
     _etaLabel.stringValue = [NSString stringWithUTF8String:target->eta.c_str()];

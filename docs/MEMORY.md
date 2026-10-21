@@ -47,9 +47,15 @@
 10. **Verification & Delivery:**
    - Unit tests, regression tests, and protocol/E2E bonding tests passing 100% with exact SHA-256 integrity verification.
    - Built, codesigned, DMG created (`build/UniversalDownloaderManager.dmg`), and replaced cleanly into `/Applications/Universal Download Manager.app`.
-11. **Active Milestone: Universal Streaming Architecture & Custom Site Management:**
+11. **Universal Streaming Architecture & Custom Site Management:**
    - Multi-platform streaming domain detection (YouTube, Vimeo, Twitch, TikTok, Dailymotion, Facebook, Instagram, Twitter/X, SoundCloud, Bilibili, Rumble, Kick, Reddit, Streamable).
    - Database schema & settings expansion for streaming domains, extraction modes, quality, and binary tool locations.
    - UI Preferences "Streaming & Sites" tab with site manager and auto-detection badges.
    - Full macOS PATH environment injection and child process resilience.
    - Browser extension and bridge alignment.
+12. **Endgame Anti-Stall Engine & 100% Completion Reliability:**
+   - **Accurate Segment-Verified Progress:** Downloaded bytes and progress percentage calculated strictly from confirmed segment byte sums, capping unconfirmed transfers at 99.9% and completely preventing premature false 100% displays.
+   - **Adaptive Endgame In-Half Work-Stealing:** Dynamically lowers chunk split threshold from 4MB down to 128KB when file tail is < 16MB, keeping all 8–16 connections working in parallel to the very last byte.
+   - **Anti-Stall Watchdog (`CURLOPT_LOW_SPEED_LIMIT` = 30 KB/s, `CURLOPT_LOW_SPEED_TIME` = 4s):** Automatically aborts and resets frozen/throttled CDN sockets, re-requesting uncompleted bytes on fresh sockets.
+   - **Tainted Socket Cycling:** Prevents dirty socket reuse upon write interruption, eliminating partial file protocol desync (`CURLE_PARTIAL_FILE` / `CURLE_RECV_ERROR`).
+   - **Finalizing / Muxing UI State:** Main window and popout window show "Finalizing media..." or "Assembling..." during format muxing, avoiding speed-decay confusion.

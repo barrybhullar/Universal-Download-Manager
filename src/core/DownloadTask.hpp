@@ -35,7 +35,7 @@ private:
     void run_ytdlp();
     bool is_streaming_url(const std::string& url, const turbobond::AppSettings& settings) const;
     bool probe_remote_file();
-    void download_segment(int segment_idx, int64_t start, int64_t end, const std::string& iface_name, void* persistent_curl = nullptr);
+    void download_segment(int segment_idx, int64_t start, int64_t end, const std::string& iface_name, void*& persistent_curl);
     int split_largest_segment(int worker_idx);
 
     DownloadRecord record_;

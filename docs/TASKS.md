@@ -40,3 +40,10 @@
   - [x] Preferences UI: Dedicated "Streaming & Sites" tab with site manager, extraction method selector, quality selector, and tool auto-detection badges.
   - [x] Extension & native bridge sync for clean streaming page URLs across all supported video portals.
   - [x] Verification cascade, clean compilation, DMG packaging, and `/Applications/Universal Download Manager.app` replacement.
+- [x] Endgame Anti-Stall Engine & 100% Completion Fix:
+  - [x] Implement Accurate Segment-Verified Progress: calculate `downloaded_size` and `progress` strictly from confirmed segment byte sums, preventing false 100% display while pieces are still downloading.
+  - [x] Implement Aggressive Endgame Work-Stealing: dynamically lower the split threshold from 4MB down to 128KB when remaining file data is under 16MB, keeping all connection workers saturated to the last byte.
+  - [x] Implement Anti-Stall Socket Watchdog (`CURLOPT_LOW_SPEED_LIMIT` = 30 KB/s, `CURLOPT_LOW_SPEED_TIME` = 4s) to automatically abort and reconnect any throttled/frozen CDN socket.
+  - [x] Implement Clean Socket Cycling: ensure aborted or write-error `CURL*` handles are immediately recycled and reset, preventing dirty socket reuse.
+  - [x] Streaming Muxing & Finalizing State: display "Finalizing / Muxing..." UI status when audio/video merge occurs, preventing false timeout drops.
+  - [x] Rebuild, run all 5 test suites + Python suites, package DMG, and replace `/Applications/Universal Download Manager.app`.

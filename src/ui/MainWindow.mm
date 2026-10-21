@@ -1689,6 +1689,10 @@
                 prog.statusText = @"Complete";
             } else if (dl.status == "paused") {
                 prog.statusText = [NSString stringWithFormat:@"Paused (%.1f%%)", dl.progress];
+            } else if (dl.status == "error") {
+                prog.statusText = @"Error";
+            } else if (dl.status == "downloading" && (dl.eta.find("Finalizing") != std::string::npos || dl.progress >= 99.8)) {
+                prog.statusText = (dl.eta.find("Finalizing") != std::string::npos) ? @"Finalizing..." : [NSString stringWithFormat:@"Assembling... (%.1f%%)", dl.progress];
             } else {
                 prog.statusText = [NSString stringWithFormat:@"%.2f%%", dl.progress];
             }
@@ -1701,14 +1705,22 @@
         tf.textColor = [NSColor labelColor];
     } else if ([identifier isEqualToString:@"speed"]) {
         NSTextField* tf = cell.textField;
-        double kb_s = static_cast<double>(dl.speed_bps) / 1024.0;
-        if (kb_s >= 1024.0) {
-            tf.stringValue = [NSString stringWithFormat:@"%.2f MB/sec", kb_s / 1024.0];
+        if (dl.status == "completed") {
+            tf.stringValue = @"--";
+            tf.textColor = [NSColor secondaryLabelColor];
+        } else if (dl.status == "downloading" && dl.eta.find("Finalizing") != std::string::npos) {
+            tf.stringValue = @"Finalizing...";
+            tf.textColor = [NSColor systemBlueColor];
         } else {
-            tf.stringValue = [NSString stringWithFormat:@"%.1f KB/sec", kb_s];
+            double kb_s = static_cast<double>(dl.speed_bps) / 1024.0;
+            if (kb_s >= 1024.0) {
+                tf.stringValue = [NSString stringWithFormat:@"%.2f MB/sec", kb_s / 1024.0];
+            } else {
+                tf.stringValue = [NSString stringWithFormat:@"%.1f KB/sec", kb_s];
+            }
+            tf.textColor = (dl.speed_bps > 0) ? [NSColor systemGreenColor] : [NSColor secondaryLabelColor];
         }
         tf.font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightSemibold];
-        tf.textColor = (dl.speed_bps > 0) ? [NSColor systemGreenColor] : [NSColor secondaryLabelColor];
     } else if ([identifier isEqualToString:@"date"]) {
         NSTextField* tf = cell.textField;
         tf.stringValue = [NSString stringWithUTF8String:dl.created_at.c_str()];

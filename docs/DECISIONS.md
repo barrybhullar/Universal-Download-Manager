@@ -39,3 +39,12 @@
   4. Inject macOS Homebrew environment paths (`/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`) in child process runner to eliminate binary execution failures when launched from macOS Finder.
   5. Provide a dedicated "Streaming & Sites" Preferences tab with binary path auto-detection badges and interactive domain manager.
   6. Automatically preserve clean page URLs across the browser extension and native bridge for all streaming sites.
+
+## ADR-009: Endgame Mode, Anti-Stall Socket Watchdog & Verified Progress
+* **Context:** Downloads slowed down to ~20 KB/s near the tail end, progress falsely displayed 100% while transfers were incomplete, and downloads eventually timed out or failed.
+* **Decision:**
+  1. **Verified Progress Calculation:** Compute `downloaded_size` and `progress` strictly from the sum of verified segment bytes on disk. Progress reaches 100% ONLY when all segments are confirmed `done`, capping false completion displays at 99.9% while remaining bytes download.
+  2. **Endgame Adaptive Split Threshold:** Lower the dynamic work-stealing split threshold from 4MB down to 128KB when total remaining bytes < 16MB, keeping all worker threads actively assisting on the remaining slices instead of idling.
+  3. **Anti-Stall Watchdog (`CURLOPT_LOW_SPEED_LIMIT` = 30 KB/s, `CURLOPT_LOW_SPEED_TIME` = 4s):** Automatically aborts connections that freeze or get throttled by CDN edge nodes, immediately re-requesting the un-downloaded portion over a fresh connection.
+  4. **Clean Socket Lifecycle:** Tainted connections (e.g. from premature chunk truncation or write errors) are cleanly reset with `curl_easy_cleanup` instead of dirty socket reuse, preventing `CURLE_PARTIAL_FILE` (error 18) and `CURLE_RECV_ERROR` (error 56).
+  5. **Streaming Muxing / Finalizing State:** Transition status to "Finalizing media..." when yt-dlp finishes network download and ffmpeg executes muxing, avoiding speed decay panic and premature error triggers.
