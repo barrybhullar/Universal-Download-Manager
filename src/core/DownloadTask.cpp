@@ -596,7 +596,24 @@ void DownloadTask::run() {
                         }
                     }
 
-                    // IDM Adaptive In-Half Splitting: if queue is empty, steal & split largest active segment!
+                    // 1. Direct waiting check: ensure no waiting piece is ever orphaned
+                    if (piece_idx == -1) {
+                        std::lock_guard<std::mutex> lock(segments_mutex_);
+                        for (size_t i = 0; i < segments_.size(); ++i) {
+                            if (segments_[i].status == "waiting") {
+                                int64_t seg_cap = (segments_[i].end_byte > 0) ? (segments_[i].end_byte - segments_[i].start_byte + 1) : record_.total_size;
+                                if (seg_cap > 0 && segments_[i].downloaded_bytes < seg_cap) {
+                                    piece_idx = static_cast<int>(i);
+                                    segments_[i].status = "downloading";
+                                    break;
+                                } else if (seg_cap > 0 && segments_[i].downloaded_bytes >= seg_cap) {
+                                    segments_[i].status = "done";
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. IDM Adaptive In-Half Splitting: if queue is empty, steal & split largest active segment (if >= 10MB)!
                     if (piece_idx == -1) {
                         piece_idx = split_largest_segment(w);
                     }
@@ -605,12 +622,13 @@ void DownloadTask::run() {
                         // Wait briefly (50ms) for other workers or completion
                         std::this_thread::sleep_for(std::chrono::milliseconds(50));
                         bool all_done = true;
-                        bool any_active = false;
+                        int first_waiting_idx = -1;
                         {
                             std::lock_guard<std::mutex> lock(segments_mutex_);
-                            for (const auto& s : segments_) {
-                                if (s.status == "downloading" || s.status == "waiting") {
-                                    any_active = true;
+                            for (size_t i = 0; i < segments_.size(); ++i) {
+                                const auto& s = segments_[i];
+                                if (s.status == "waiting" && first_waiting_idx == -1) {
+                                    first_waiting_idx = static_cast<int>(i);
                                 }
                                 if (s.status != "done") {
                                     all_done = false;
@@ -620,23 +638,16 @@ void DownloadTask::run() {
                         {
                             std::lock_guard<std::mutex> lock(queue_mutex);
                             if (!piece_queue.empty()) {
-                                any_active = true;
                                 all_done = false;
                             }
                         }
                         if (all_done) {
                             break; // All segments completely downloaded and verified!
                         }
-                        if (!any_active && is_running_ && !is_paused_) {
-                            // Incomplete segments exist with no active worker: recover into piece_queue immediately!
-                            std::lock_guard<std::mutex> lock(segments_mutex_);
+                        if (first_waiting_idx != -1 && is_running_ && !is_paused_) {
+                            // Immediately queue the waiting segment so it gets picked up without delay
                             std::lock_guard<std::mutex> qlock(queue_mutex);
-                            for (size_t i = 0; i < segments_.size(); ++i) {
-                                if (segments_[i].status != "done") {
-                                    segments_[i].status = "waiting";
-                                    piece_queue.push(static_cast<int>(i));
-                                }
-                            }
+                            piece_queue.push(first_waiting_idx);
                         }
                         continue;
                     }
@@ -776,8 +787,6 @@ void DownloadTask::run() {
                 record_.eta = buf;
             } else if (segments_all_done) {
                 record_.eta = "00:00:00";
-            } else if (pct >= 99.8) {
-                record_.eta = "Finalizing...";
             } else {
                 record_.eta = "--:--:--";
             }
@@ -1308,6 +1317,11 @@ int DownloadTask::split_largest_segment(int worker_idx) {
         return -1;
     }
 
+    // Do NOT split if we already have 32 or more segments (prevents CDN connection rate-limiting)
+    if (segments_.size() >= 32) {
+        return -1;
+    }
+
     int target_idx = -1;
     int64_t max_remaining = 0;
     int64_t total_remaining = 0;
@@ -1326,18 +1340,16 @@ int DownloadTask::split_largest_segment(int worker_idx) {
         }
     }
 
-    // Adaptive Endgame threshold:
-    // If < 16MB remains, split down to 128KB so ALL connections race to the finish line!
-    // If < 64MB remains, split down to 1MB!
-    // Otherwise, split down to 4MB.
-    int64_t min_split_threshold = 4 * 1024 * 1024LL;
-    if (total_remaining < 16 * 1024 * 1024LL) {
-        min_split_threshold = 128 * 1024LL;
-    } else if (total_remaining < 64 * 1024 * 1024LL) {
-        min_split_threshold = 1024 * 1024LL;
+    // Endgame Protection:
+    // If total remaining bytes < 10MB, DO NOT split! Let existing active connection finish without opening new sockets.
+    if (total_remaining < 10 * 1024 * 1024LL) {
+        return -1;
     }
 
-    if (target_idx != -1 && max_remaining >= (min_split_threshold * 2)) {
+    // Minimum chunk remaining to justify splitting is 10 MB (each half must be >= 5 MB)
+    int64_t min_split_threshold = 10 * 1024 * 1024LL;
+
+    if (target_idx != -1 && max_remaining >= min_split_threshold) {
         int64_t cur_pos = segments_[target_idx].start_byte + segments_[target_idx].downloaded_bytes;
         int64_t original_end = segments_[target_idx].end_byte;
         int64_t half = max_remaining / 2;
@@ -1352,7 +1364,7 @@ int DownloadTask::split_largest_segment(int worker_idx) {
         new_seg.end_byte = original_end;
         new_seg.downloaded_bytes = 0;
         new_seg.bound_interface = (!adapters_.empty()) ? adapters_[worker_idx % adapters_.size()].name : "";
-        new_seg.status = "waiting";
+        new_seg.status = "downloading";
 
         segments_.push_back(new_seg);
         return static_cast<int>(segments_.size() - 1);
