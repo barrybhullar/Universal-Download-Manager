@@ -25,3 +25,7 @@
 ## ADR-006: Dynamic Piece Queue Worker Pool & Anti-Throttling Architecture
 * **Context:** Static chunk partitioning causes CDN connection rate-limiting/throttling down to 600KB/s on multi-gigabyte transfers and thread dropout toward completion.
 * **Decision:** Implement an adaptive piece queue (100MB for 2GB+ files, 64MB default) with a persistent worker pool of 8–16 connections. Each completed piece calls `fsync()` to physically commit to disk and is recorded in SQLite as `done`. Workers pull subsequent pieces continuously over fresh TCP connections to preserve maximum burst throughput. Speed is smoothed using an Exponential Moving Average ($\alpha=0.22$).
+
+## ADR-007: Reverse-Engineered IDM Dynamic In-Half Splitting & Persistent Sockets
+* **Context:** IDM achieves 10x higher throughput than naive multi-connection downloaders by eliminating TCP/TLS handshakes, scaling socket buffers, and actively stealing work.
+* **Decision:** Keep `CURL*` connection handles alive across segment downloads via HTTP Keep-Alive; tune socket buffers to 512KB (`CURLOPT_BUFFERSIZE`); disable Nagle's algorithm (`TCP_NODELAY`); aggregate writes into 256KB RAM chunks before invoking POSIX `pwrite`; and implement IDM's proprietary "In-Half" rule where idle connections dynamically split the largest remaining active segment in half in real-time.
