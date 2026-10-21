@@ -36,6 +36,8 @@ UDM consists of four interconnected architectural layers:
 
 5. **`DownloadTask`**:
    - Direct HTTP/HTTPS chunk-bonded multi-connection engine using `libcurl` and socket interface binding.
+   - Pinned worker-to-adapter topology: each worker thread is dedicated to a specific network interface (`en0` or `en7`), preventing socket teardown and keeping TCP keepalive connections warm.
+   - Persistent shared file descriptor: file is opened once with `pwrite` concurrent writes, removing per-chunk open/close syscalls and NVMe write barriers.
    - Streaming engine for YouTube and media sites using `yt-dlp`:
      * Bypasses YouTube web SABR throttling via `--extractor-args "youtube:player_client=android,web"`.
      * Forces immediate reconnection if throttled via `--throttled-rate 100K`.
@@ -44,3 +46,5 @@ UDM consists of four interconnected architectural layers:
 
 6. **`Database` (Storage)**:
    - Persists download records, segments, and application settings in SQLite3.
+   - Batched atomic transactions (`BEGIN IMMEDIATE TRANSACTION` / `COMMIT`) for segment persistence.
+   - Asynchronous debouncing: worker threads mark segments dirty; persistence is handled by the monitoring loop without blocking the download pipeline.

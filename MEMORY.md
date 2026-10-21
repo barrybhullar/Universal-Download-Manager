@@ -1,14 +1,16 @@
 # System Memory & Active State
 
 ## Current Focus
-Implementing the 3 user-requested features:
-1. High-Speed YouTube & Streaming downloads (bypassing SABR rate-limits, parallel fragment streams).
-2. Duplicate detection and conflict resolution dialog (Replace, Auto-Rename, Open File, Cancel).
-3. "Open Folder" and "Open File" fixes across context menu, toolbar, and popout window.
+Completed Phase 6 optimizations:
+1. SQLite segment persistence wrapped in `BEGIN IMMEDIATE TRANSACTION` / `COMMIT`.
+2. Dedicated per-worker interface pinning (`en0` / `en7`) eliminating socket thrashing.
+3. Removed segment splitting thrash and preserved persistent `libcurl` handles across pieces.
+4. Shared open file descriptor for `pwrite` concurrent writes, removing per-chunk file opening/closing and blocking `fsync`.
+5. 2.0-second rolling window speed smoothing with EMA.
 
 ## Current Milestones
-- [x] Context & Architecture documents created (`PRD.md`, `ARCHITECTURE.md`, `TASKS.md`, `DECISIONS.md`, `MEMORY.md`).
-- [x] Phase 2: Open Folder & Open File implementation (context menu, toolbar button, popout button).
-- [x] Phase 3: Duplicate conflict resolution (prevent active duplicates, prompt for completed files, auto-rename on disk collision).
-- [x] Phase 4: High-speed YouTube streaming optimization (android player client, 100K throttled-rate reconnect, 16 fragments, cookie support).
-- [x] Phase 5: Verification cascade, DMG creation, and application replacement in `/Applications`.
+- [x] Phase 1-5 complete (YouTube acceleration, duplicate handling, Open Folder/File, baseline tests passing).
+- [x] Phase 6 complete (Full-speed stability, persistent TCP connections & SQLite transaction batching).
+- [x] Test suite 100% passed (`make test`).
+- [x] DMG built (`make dmg`).
+- [x] App installed and verified in `/Applications/Universal Download Manager.app` (`make install`).

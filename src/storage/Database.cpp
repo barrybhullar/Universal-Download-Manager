@@ -415,7 +415,7 @@ bool Database::save_settings(const AppSettings& settings) {
 
 bool Database::save_segments(const std::string& download_id, const std::vector<StreamSegment>& segments) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!db_) return false;
+    if (!db_ || segments.empty()) return false;
 
     const char* sql = R"(
         INSERT OR REPLACE INTO download_segments
@@ -427,6 +427,9 @@ bool Database::save_segments(const std::string& download_id, const std::vector<S
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
         return false;
     }
+
+    // Wrap in a single transaction so 70+ segments write in 1 single fast disk write
+    sqlite3_exec(db_, "BEGIN IMMEDIATE TRANSACTION;", nullptr, nullptr, nullptr);
 
     for (const auto& seg : segments) {
         sqlite3_reset(stmt);
@@ -441,6 +444,7 @@ bool Database::save_segments(const std::string& download_id, const std::vector<S
     }
 
     sqlite3_finalize(stmt);
+    sqlite3_exec(db_, "COMMIT TRANSACTION;", nullptr, nullptr, nullptr);
     return true;
 }
 

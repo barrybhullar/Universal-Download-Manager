@@ -19,3 +19,18 @@
 - **Decision**: Implement a two-tiered conflict resolution:
   1. *Active Duplicate*: Intercept at Orchestrator level; notify user and focus existing task popout.
   2. *Completed / Disk Conflict*: Intercept at Confirmation Dialog and Orchestrator; prompt user with options (Replace, Auto-Rename `(1)`, Open File, Cancel).
+
+### ADR-004: Persistent TCP Connection Preservation & Zero-Thrash Piece Processing
+- **Date**: 2026-10-21
+- **Status**: Accepted
+- **Context**: Speeds dropped from 150 MB/s to 20–30 MB/s around 25% progress due to:
+  1. Workers switching between `en0` and `en7` on each chunk, forcing `CURLOPT_INTERFACE` resets and socket teardown.
+  2. `CURLE_WRITE_ERROR` on normal range completion mistakenly triggering `curl_easy_cleanup` instead of keeping the connection pool warm.
+  3. Dynamic segment splitting prematurely truncating active workers' byte boundaries mid-flight, killing TCP cwnd.
+  4. Synchronous unbatched SQLite transactions and per-chunk `fsync` freezing NVMe disk pipelines.
+- **Decision**:
+  1. Pin each worker thread to a dedicated network adapter for its entire lifetime.
+  2. Only clean up / reset curl handles on actual network transport failures (e.g. timeout, connection lost), never on normal range boundaries.
+  3. Prohibit mid-stream truncation of active worker ranges; idle workers wait or pick up truly failed chunks.
+  4. Wrap SQLite segment persistence in `BEGIN IMMEDIATE TRANSACTION` / `COMMIT`, debounced asynchronously to the monitoring loop.
+  5. Share open file descriptor across worker `pwrite` calls, eliminating per-chunk file open/close and blocking `fsync`.

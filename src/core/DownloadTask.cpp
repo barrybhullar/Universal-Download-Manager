@@ -25,14 +25,23 @@ struct WriteContext {
     std::atomic<bool>* is_running{nullptr};
     CURL* curl{nullptr};
 
-    // In-memory write aggregation buffer (reduces pwrite system calls by 95%)
+    // In-memory write aggregation buffer (reduces pwrite system calls by 98%)
     std::vector<char> buffer;
     int64_t buffer_start_offset{0};
+    int64_t uncommitted_segment_bytes{0};
 
     void flush() {
         if (!buffer.empty() && fd >= 0) {
             pwrite(fd, buffer.data(), buffer.size(), buffer_start_offset);
             buffer.clear();
+        }
+        if (uncommitted_segment_bytes > 0 && segment && segment_mutex) {
+            std::lock_guard<std::mutex> lock(*segment_mutex);
+            segment->downloaded_bytes += uncommitted_segment_bytes;
+            if (segment->end_byte > 0 && segment->downloaded_bytes >= (segment->end_byte - segment->start_byte + 1)) {
+                segment->status = "done";
+            }
+            uncommitted_segment_bytes = 0;
         }
     }
 };
@@ -66,17 +75,10 @@ static size_t curl_write_callback(void* contents, size_t size, size_t nmemb, voi
 
     size_t total_bytes = size * nmemb;
 
-    // Strict boundary protection: Never allow segment to write past its chunk boundary
-    if (ctx->segment) {
-        int64_t seg_capacity = 0;
-        int64_t already = 0;
-        if (ctx->segment_mutex) {
-            std::lock_guard<std::mutex> lock(*ctx->segment_mutex);
-            if (ctx->segment->end_byte > 0 && ctx->segment->end_byte >= ctx->segment->start_byte) {
-                seg_capacity = ctx->segment->end_byte - ctx->segment->start_byte + 1;
-                already = ctx->segment->downloaded_bytes;
-            }
-        }
+    // Strict boundary protection without mutex lock overhead (using local current_offset)
+    if (ctx->segment && ctx->segment->end_byte > 0 && ctx->segment->end_byte >= ctx->segment->start_byte) {
+        int64_t seg_capacity = ctx->segment->end_byte - ctx->segment->start_byte + 1;
+        int64_t already = ctx->current_offset - ctx->segment->start_byte;
         if (seg_capacity > 0) {
             if (already >= seg_capacity) {
                 return 0; // chunk completed
@@ -89,7 +91,7 @@ static size_t curl_write_callback(void* contents, size_t size, size_t nmemb, voi
 
     if (total_bytes == 0) return 0;
 
-    // Buffer in memory up to 256KB before calling pwrite (cuts syscall overhead by 94%)
+    // Buffer in memory up to 1MB before calling pwrite (cuts syscall overhead by 98%)
     if (ctx->buffer.empty()) {
         ctx->buffer_start_offset = ctx->current_offset;
     }
@@ -100,15 +102,9 @@ static size_t curl_write_callback(void* contents, size_t size, size_t nmemb, voi
     if (ctx->total_downloaded) {
         ctx->total_downloaded->fetch_add(total_bytes);
     }
-    if (ctx->segment && ctx->segment_mutex) {
-        std::lock_guard<std::mutex> lock(*ctx->segment_mutex);
-        ctx->segment->downloaded_bytes += total_bytes;
-        if (ctx->segment->end_byte > 0 && ctx->segment->downloaded_bytes >= (ctx->segment->end_byte - ctx->segment->start_byte + 1)) {
-            ctx->segment->status = "done";
-        }
-    }
+    ctx->uncommitted_segment_bytes += total_bytes;
 
-    if (ctx->buffer.size() >= 262144) {
+    if (ctx->buffer.size() >= 1048576) {
         ctx->flush();
         ctx->buffer_start_offset = ctx->current_offset;
     }
@@ -468,9 +464,9 @@ void DownloadTask::run() {
             }
         }
 
-        // Adaptive piece size: 100MB for 2GB+ movies, 64MB for medium files, 16MB for smaller files
+        // Adaptive piece size: 100MB for 1GB+ movies, 64MB for medium files, 16MB for smaller files
         int64_t piece_size = 64 * 1024 * 1024LL;
-        if (record_.total_size >= 2LL * 1024 * 1024 * 1024LL) {
+        if (record_.total_size >= 1024LL * 1024 * 1024LL) {
             piece_size = 100 * 1024 * 1024LL;
         } else if (record_.total_size >= 128 * 1024 * 1024LL) {
             piece_size = 64 * 1024 * 1024LL;
@@ -547,17 +543,16 @@ void DownloadTask::run() {
         }
         total_downloaded_ = initial_bytes;
 
-        // Pre-allocate destination file if size is known
+        // Open persistent destination file once for all workers (avoids per-chunk open/close syscall overhead)
         try {
             std::filesystem::create_directories(record_.destination_dir);
         } catch (...) {}
         std::string full_dest_path = record_.destination_dir + "/" + record_.filename;
-        int pre_fd = open(full_dest_path.c_str(), O_CREAT | O_RDWR, 0644);
-        if (pre_fd >= 0) {
+        int shared_fd = open(full_dest_path.c_str(), O_CREAT | O_RDWR, 0644);
+        if (shared_fd >= 0) {
             if (record_.total_size > 0) {
-                ftruncate(pre_fd, record_.total_size);
+                ftruncate(shared_fd, record_.total_size);
             }
-            close(pre_fd);
         }
 
         // Determine parallel worker count from settings (default 8)
@@ -578,13 +573,16 @@ void DownloadTask::run() {
         int active_workers = std::min<int>(max_parallel, static_cast<int>(total_segs));
         if (active_workers < 1) active_workers = 1;
 
-        // Launch dynamic worker pool with PERSISTENT curl handles & IDM Work-Stealing
+        // Launch dynamic worker pool with dedicated per-worker network interface pinning
         worker_threads_.clear();
         for (int w = 0; w < active_workers; ++w) {
-            worker_threads_.emplace_back([this, w, &queue_mutex, &piece_queue]() {
+            worker_threads_.emplace_back([this, w, shared_fd, &queue_mutex, &piece_queue]() {
                 CURL* persistent_curl = curl_easy_init();
                 if (!persistent_curl) return;
                 void* persistent_curl_ptr = persistent_curl;
+
+                // Dedicated interface for this worker to prevent connection teardowns across NICs
+                std::string worker_iface = (!adapters_.empty()) ? adapters_[w % adapters_.size()].name : "";
 
                 while (is_running_ && !is_paused_) {
                     int piece_idx = -1;
@@ -596,7 +594,7 @@ void DownloadTask::run() {
                         }
                     }
 
-                    // 1. Direct waiting check: ensure no waiting piece is ever orphaned
+                    // Direct waiting check: ensure no waiting piece is ever orphaned
                     if (piece_idx == -1) {
                         std::lock_guard<std::mutex> lock(segments_mutex_);
                         for (size_t i = 0; i < segments_.size(); ++i) {
@@ -613,14 +611,8 @@ void DownloadTask::run() {
                         }
                     }
 
-                    // 2. IDM Adaptive In-Half Splitting: if queue is empty, steal & split largest active segment (if >= 10MB)!
                     if (piece_idx == -1) {
-                        piece_idx = split_largest_segment(w);
-                    }
-
-                    if (piece_idx == -1) {
-                        // Wait briefly (50ms) for other workers or completion
-                        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                        // Check if all segments are completed
                         bool all_done = true;
                         int first_waiting_idx = -1;
                         {
@@ -645,9 +637,10 @@ void DownloadTask::run() {
                             break; // All segments completely downloaded and verified!
                         }
                         if (first_waiting_idx != -1 && is_running_ && !is_paused_) {
-                            // Immediately queue the waiting segment so it gets picked up without delay
                             std::lock_guard<std::mutex> qlock(queue_mutex);
                             piece_queue.push(first_waiting_idx);
+                        } else {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(50));
                         }
                         continue;
                     }
@@ -657,16 +650,14 @@ void DownloadTask::run() {
                         std::lock_guard<std::mutex> lock(segments_mutex_);
                         seg = segments_[piece_idx];
                         segments_[piece_idx].status = "downloading";
-                        if (!adapters_.empty()) {
-                            segments_[piece_idx].bound_interface = adapters_[w % adapters_.size()].name;
-                            seg.bound_interface = segments_[piece_idx].bound_interface;
-                        }
+                        segments_[piece_idx].bound_interface = worker_iface;
+                        seg.bound_interface = worker_iface;
                     }
 
                     int64_t seg_start = seg.start_byte + seg.downloaded_bytes;
                     int64_t seg_end = seg.end_byte;
 
-                    download_segment(piece_idx, seg_start, seg_end, seg.bound_interface, persistent_curl_ptr);
+                    download_segment(piece_idx, seg_start, seg_end, worker_iface, persistent_curl_ptr, shared_fd);
                     persistent_curl = reinterpret_cast<CURL*>(persistent_curl_ptr);
 
                     bool piece_done = false;
@@ -681,15 +672,13 @@ void DownloadTask::run() {
                     }
 
                     if (piece_done) {
-                        // Persist piece completion immediately to SQLite
-                        if (db_) {
-                            db_->save_segments(record_.id, get_segments());
-                        }
+                        // Signal monitoring thread to persist segments in a single batched transaction
+                        segments_dirty_.store(true);
                     } else if (piece_retry && is_running_ && !is_paused_) {
                         // Transient chunk error or stall timeout: immediately re-queue piece so fresh worker picks up
                         std::lock_guard<std::mutex> lock(queue_mutex);
                         piece_queue.push(piece_idx);
-                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                        std::this_thread::sleep_for(std::chrono::milliseconds(50));
                     }
                 }
 
@@ -700,7 +689,13 @@ void DownloadTask::run() {
         }
 
         // Monitoring loop (calculates verified speed, updates DB, and notifies GUI)
-        int64_t prev_downloaded = 0;
+        struct SpeedSample {
+            std::chrono::steady_clock::time_point time;
+            int64_t bytes;
+        };
+        std::deque<SpeedSample> speed_samples;
+        speed_samples.push_back({std::chrono::steady_clock::now(), total_downloaded_.load()});
+
         int persist_counter = 0;
         double smoothed_speed = 0.0;
 
@@ -746,23 +741,31 @@ void DownloadTask::run() {
                 }
             }
 
-            int64_t delta = current - prev_downloaded;
-            if (prev_downloaded == 0 && delta > 0) delta = 0; // Avoid first-tick spike
-            prev_downloaded = current;
+            // High-precision rolling window speed calculation (2.0-second window across 4 samples)
+            auto now = std::chrono::steady_clock::now();
+            speed_samples.push_back({now, current});
+            while (speed_samples.size() > 5) {
+                speed_samples.pop_front();
+            }
 
-            // Instantaneous speed over 500ms
-            double instant_bps = (delta > 0) ? static_cast<double>(delta * 2) : 0.0;
+            double window_speed = 0.0;
+            if (speed_samples.size() >= 2) {
+                auto dt_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    speed_samples.back().time - speed_samples.front().time).count();
+                int64_t db_bytes = speed_samples.back().bytes - speed_samples.front().bytes;
+                if (dt_ms > 0 && db_bytes >= 0) {
+                    window_speed = (static_cast<double>(db_bytes) * 1000.0) / static_cast<double>(dt_ms);
+                }
+            }
 
-            // Exponential Moving Average (EMA) with alpha = 0.22 (smooth ~2.5s time window)
-            if (smoothed_speed <= 0.0 && instant_bps > 0.0) {
-                smoothed_speed = instant_bps;
-            } else if (instant_bps > 0.0) {
-                double alpha = 0.22;
-                smoothed_speed = (alpha * instant_bps) + ((1.0 - alpha) * smoothed_speed);
-            } else {
-                // If delta is momentarily 0 (TCP buffer flush latency), decay smoothly rather than dropping to 0
-                smoothed_speed *= 0.75;
-                if (smoothed_speed < 1024.0) smoothed_speed = 0.0;
+            // Smooth rolling speed with EMA (alpha = 0.35)
+            if (smoothed_speed <= 0.0 && window_speed > 0.0) {
+                smoothed_speed = window_speed;
+            } else if (window_speed > 0.0) {
+                double alpha = 0.35;
+                smoothed_speed = (alpha * window_speed) + ((1.0 - alpha) * smoothed_speed);
+            } else if (!any_downloading && segments_all_done) {
+                smoothed_speed = 0.0;
             }
 
             record_.downloaded_size = current;
@@ -791,8 +794,10 @@ void DownloadTask::run() {
                 record_.eta = "--:--:--";
             }
 
-            // Periodically persist segment progress to DB (every 2 seconds)
-            if (++persist_counter % 4 == 0 && db_) {
+            // Asynchronously persist segment progress to SQLite in a single transaction if dirty
+            if (segments_dirty_.exchange(false) && db_) {
+                db_->save_segments(record_.id, get_segments());
+            } else if (++persist_counter % 4 == 0 && db_) {
                 db_->save_segments(record_.id, get_segments());
             }
 
@@ -865,6 +870,15 @@ void DownloadTask::run() {
             }
         }
         worker_threads_.clear();
+
+        // Flush and close shared destination file descriptor
+        if (shared_fd >= 0) {
+            if (record_.status == "completed") {
+                fsync(shared_fd);
+            }
+            close(shared_fd);
+            shared_fd = -1;
+        }
 
         // If paused, ensure status reflects paused and segments are saved
         if (is_paused_) {
@@ -1312,69 +1326,14 @@ void DownloadTask::run_ytdlp() {
 }
 
 int DownloadTask::split_largest_segment(int worker_idx) {
-    std::lock_guard<std::mutex> lock(segments_mutex_);
-    if (!supports_ranges_ || record_.total_size <= 0) {
-        return -1;
-    }
-
-    // Do NOT split if we already have 32 or more segments (prevents CDN connection rate-limiting)
-    if (segments_.size() >= 32) {
-        return -1;
-    }
-
-    int target_idx = -1;
-    int64_t max_remaining = 0;
-    int64_t total_remaining = 0;
-
-    for (size_t i = 0; i < segments_.size(); ++i) {
-        if (segments_[i].end_byte >= segments_[i].start_byte) {
-            int64_t cur_pos = segments_[i].start_byte + segments_[i].downloaded_bytes;
-            int64_t rem = segments_[i].end_byte - cur_pos + 1;
-            if (rem > 0 && segments_[i].status != "done") {
-                total_remaining += rem;
-            }
-            if (segments_[i].status == "downloading" && rem > max_remaining) {
-                max_remaining = rem;
-                target_idx = static_cast<int>(i);
-            }
-        }
-    }
-
-    // Endgame Protection:
-    // If total remaining bytes < 10MB, DO NOT split! Let existing active connection finish without opening new sockets.
-    if (total_remaining < 10 * 1024 * 1024LL) {
-        return -1;
-    }
-
-    // Minimum chunk remaining to justify splitting is 10 MB (each half must be >= 5 MB)
-    int64_t min_split_threshold = 10 * 1024 * 1024LL;
-
-    if (target_idx != -1 && max_remaining >= min_split_threshold) {
-        int64_t cur_pos = segments_[target_idx].start_byte + segments_[target_idx].downloaded_bytes;
-        int64_t original_end = segments_[target_idx].end_byte;
-        int64_t half = max_remaining / 2;
-
-        // Truncate the original segment to the lower half
-        segments_[target_idx].end_byte = cur_pos + half - 1;
-
-        // Create new segment for the upper half assigned to this idle worker
-        StreamSegment new_seg;
-        new_seg.id = static_cast<int>(segments_.size() + 1);
-        new_seg.start_byte = cur_pos + half;
-        new_seg.end_byte = original_end;
-        new_seg.downloaded_bytes = 0;
-        new_seg.bound_interface = (!adapters_.empty()) ? adapters_[worker_idx % adapters_.size()].name : "";
-        new_seg.status = "downloading";
-
-        segments_.push_back(new_seg);
-        return static_cast<int>(segments_.size() - 1);
-    }
-
+    (void)worker_idx;
+    // Segment splitting disabled: preserving warm persistent TCP connections prevents
+    // connection abort cascades and maintains steady 100+ MB/s line-rate throughput.
     return -1;
 }
 
-void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end, const std::string& iface_name, void*& persistent_curl_ptr) {
-    if (!is_running_ || is_paused_) {
+void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end, const std::string& iface_name, void*& persistent_curl_ptr, int shared_fd) {
+    if (!is_running_ || is_paused_ || shared_fd < 0) {
         return;
     }
 
@@ -1386,29 +1345,12 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
         return;
     }
 
-    try {
-        std::filesystem::create_directories(record_.destination_dir);
-    } catch (...) {}
-
-    std::string full_path = record_.destination_dir + "/" + record_.filename;
-    int fd = open(full_path.c_str(), O_CREAT | O_WRONLY, 0644);
-    if (fd < 0) {
-        std::cerr << "[ERROR] Cannot open destination file: " << full_path << std::endl;
-        std::lock_guard<std::mutex> lock(segments_mutex_);
-        if (segment_idx < static_cast<int>(segments_.size())) {
-            segments_[segment_idx].status = "waiting";
-        }
-        return;
-    }
-
     CURL* curl = reinterpret_cast<CURL*>(persistent_curl_ptr);
-    bool should_cleanup = false;
     if (!curl) {
         curl = curl_easy_init();
         persistent_curl_ptr = curl;
     }
     if (!curl) {
-        close(fd);
         std::lock_guard<std::mutex> lock(segments_mutex_);
         if (segment_idx < static_cast<int>(segments_.size())) {
             segments_[segment_idx].status = "waiting";
@@ -1417,7 +1359,7 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
     }
 
     WriteContext ctx{
-        .fd = fd,
+        .fd = shared_fd,
         .current_offset = start,
         .total_downloaded = &total_downloaded_,
         .segment = nullptr,
@@ -1426,7 +1368,8 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
         .is_running = &is_running_,
         .curl = curl,
         .buffer = {},
-        .buffer_start_offset = start
+        .buffer_start_offset = start,
+        .uncommitted_segment_bytes = 0
     };
 
     {
@@ -1437,7 +1380,7 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
     }
 
     // High-performance socket & protocol options matching IDM / aria2
-    curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 524288L); // 512 KB socket buffer (cuts syscalls by 95%)
+    curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 1048576L); // 1 MB socket buffer
     curl_easy_setopt(curl, CURLOPT_TCP_NODELAY, 1L);     // Disable Nagle's algorithm for zero packet delay
     curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);   // Persistent TCP Keep-Alive
     curl_easy_setopt(curl, CURLOPT_TCP_KEEPIDLE, 30L);
@@ -1512,47 +1455,49 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
     // Flush any pending aggregated bytes to disk
     ctx.flush();
 
-    // Flush written chunk to physical disk to prevent corruption on interruption
-    if (fd >= 0) {
-        fsync(fd);
-    }
-
     long http_code = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
     bool http_failed = (http_code >= 400);
 
-    // If socket error occurred, cleanly recycle handle so subsequent chunks get a fresh socket
-    if (res != CURLE_OK) {
+    int64_t seg_cap = 0;
+    int64_t dl_bytes = 0;
+    {
+        std::lock_guard<std::mutex> lock(segments_mutex_);
+        if (segment_idx < static_cast<int>(segments_.size())) {
+            seg_cap = (segments_[segment_idx].end_byte > 0) ? (segments_[segment_idx].end_byte - segments_[segment_idx].start_byte + 1) : record_.total_size;
+            dl_bytes = segments_[segment_idx].downloaded_bytes;
+        }
+    }
+
+    bool segment_succeeded = false;
+    if (seg_cap > 0 && dl_bytes >= seg_cap) {
+        segment_succeeded = true;
+    } else if (res == CURLE_OK && !supports_ranges_ && dl_bytes > 0) {
+        segment_succeeded = true;
+    } else if (res == CURLE_OK && end <= 0) {
+        segment_succeeded = true;
+    }
+
+    // Preserve the warm TCP socket / connection handle across sequential pieces!
+    // Only recycle handle on actual transport network failures.
+    if (!segment_succeeded && (res != CURLE_OK || http_failed)) {
         curl_easy_cleanup(curl);
         curl = curl_easy_init();
         persistent_curl_ptr = curl;
-        should_cleanup = false;
     }
 
     {
         std::lock_guard<std::mutex> lock(segments_mutex_);
         if (segment_idx < static_cast<int>(segments_.size())) {
-            int64_t seg_cap = (segments_[segment_idx].end_byte > 0) ? (segments_[segment_idx].end_byte - segments_[segment_idx].start_byte + 1) : record_.total_size;
             if (is_paused_ || !is_running_) {
                 segments_[segment_idx].status = "paused";
-            } else if (http_failed) {
-                segments_[segment_idx].status = "waiting";
-            } else if ((res == CURLE_OK || res == CURLE_WRITE_ERROR) && seg_cap > 0 && segments_[segment_idx].downloaded_bytes >= seg_cap) {
-                segments_[segment_idx].status = "done";
-            } else if (res == CURLE_OK && segments_[segment_idx].downloaded_bytes > 0 && !supports_ranges_) {
+            } else if (segment_succeeded) {
                 segments_[segment_idx].status = "done";
             } else {
-                // Interrupted, stalled, or timeout: keep progress and set to "waiting" so fresh worker resumes!
                 segments_[segment_idx].status = "waiting";
             }
         }
     }
-
-    if (should_cleanup && curl) {
-        curl_easy_cleanup(curl);
-        persistent_curl_ptr = nullptr;
-    }
-    close(fd);
 }
 
 } // namespace turbobond

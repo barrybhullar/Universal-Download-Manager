@@ -35,7 +35,7 @@ private:
     void run_ytdlp();
     bool is_streaming_url(const std::string& url, const turbobond::AppSettings& settings) const;
     bool probe_remote_file();
-    void download_segment(int segment_idx, int64_t start, int64_t end, const std::string& iface_name, void*& persistent_curl);
+    void download_segment(int segment_idx, int64_t start, int64_t end, const std::string& iface_name, void*& persistent_curl, int shared_fd);
     int split_largest_segment(int worker_idx);
 
     DownloadRecord record_;
@@ -46,6 +46,7 @@ private:
     std::atomic<bool> supports_ranges_{true};
     std::atomic<int64_t> total_downloaded_{0};
     std::atomic<pid_t> ytdlp_pid_{0};
+    std::atomic<bool> segments_dirty_{false};
 
     std::vector<StreamSegment> segments_;
     mutable std::mutex segments_mutex_;
