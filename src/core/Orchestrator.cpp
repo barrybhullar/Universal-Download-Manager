@@ -65,6 +65,15 @@ bool Orchestrator::init() {
         if (dl.status == "downloading" || dl.status == "queued") {
             db_->update_progress(dl.id, dl.downloaded_size, dl.total_size, dl.progress, 0, "paused");
         }
+        // Auto-heal: if all bytes were downloaded and file exists with exact size, mark completed!
+        if (dl.status != "completed" && dl.total_size > 0 && dl.downloaded_size >= dl.total_size) {
+            std::string path = dl.destination_dir + "/" + dl.filename;
+            std::error_code ec;
+            auto sz = std::filesystem::file_size(path, ec);
+            if (!ec && sz >= static_cast<uintmax_t>(dl.total_size)) {
+                db_->update_progress(dl.id, dl.total_size, dl.total_size, 100.0, 0, "completed");
+            }
+        }
     }
 
     // Ensure category subfolders exist in default download dir

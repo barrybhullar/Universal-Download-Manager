@@ -1,5 +1,5 @@
 CXX = clang++
-CXXFLAGS = -std=c++20 -O3 -Wall -Wextra -Wpedantic \
+CXXFLAGS = -std=c++20 -g -O3 -Wall -Wextra -Wpedantic -MMD -MP \
            -I/opt/homebrew/include -I./src \
            -D_DARWIN_C_SOURCE \
            -DTORRENT_LINKING_SHARED \
@@ -43,6 +43,8 @@ APP_MACOS = $(APP_CONTENTS)/MacOS
 APP_RESOURCES = $(APP_CONTENTS)/Resources
 
 all: $(TARGET) bundle
+
+-include $(OBJS:.o=.d)
 
 %.o: %.cpp
 	$(CXX) $(CXXFLAGS) -c $< -o $@
@@ -98,7 +100,7 @@ install: bundle
 	@echo "Installed to /Applications/Universal Download Manager.app"
 
 clean:
-	rm -f $(OBJS) $(TARGET)
+	rm -f $(OBJS) $(OBJS:.o=.d) $(TARGET)
 	rm -rf build
 
 TEST_CORE_SRCS = src/storage/Database.cpp \
