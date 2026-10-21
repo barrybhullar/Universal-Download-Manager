@@ -367,6 +367,42 @@ static inline NSString* toNSString(const std::string& str) {
         std::filesystem::create_directories(finalDir);
     } catch (...) {}
 
+    // Check if a file with the same name already exists on disk
+    std::string full_path = finalDir + "/" + finalName;
+    std::error_code ec;
+    if (std::filesystem::exists(full_path, ec)) {
+        NSAlert* alert = [[NSAlert alloc] init];
+        alert.messageText = @"File Already Exists";
+        alert.informativeText = [NSString stringWithFormat:
+            @"A file named \"%s\" already exists in:\n%s\n\nWhat would you like to do?",
+            finalName.c_str(), finalDir.c_str()];
+        [alert addButtonWithTitle:@"Auto-Rename"];
+        [alert addButtonWithTitle:@"Replace / Overwrite"];
+        [alert addButtonWithTitle:@"Cancel"];
+
+        NSModalResponse resp = [alert runModal];
+        if (resp == NSAlertFirstButtonReturn) {
+            // Auto-Rename: generate candidate like 'file (1).ext'
+            std::filesystem::path p(finalName);
+            std::string stem = p.stem().string();
+            std::string ext = p.extension().string();
+            int counter = 1;
+            while (true) {
+                std::string candidate = stem + " (" + std::to_string(counter) + ")" + ext;
+                if (!std::filesystem::exists(finalDir + "/" + candidate)) {
+                    finalName = candidate;
+                    break;
+                }
+                counter++;
+            }
+            _filenameField.stringValue = toNSString(finalName);
+        } else if (resp == NSAlertThirdButtonReturn) {
+            [self onCancelClicked];
+            return;
+        }
+        // Second button: Replace / Overwrite continues
+    }
+
     if (_orchestrator) {
         _orchestrator->commit_download(_downloadId, finalName, finalDir);
     }

@@ -133,7 +133,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 targetTitle = cachedMedia[0].filename || targetTitle;
             }
 
-            const res = await sendToApp(targetUrl, targetTitle);
+            const res = await sendToApp(targetUrl, targetTitle, activeTab.url);
             if (res && res.success) {
                 btnDownloadTab.innerText = '✓ Sent to UDM!';
                 setTimeout(() => {

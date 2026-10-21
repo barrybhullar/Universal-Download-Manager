@@ -29,6 +29,7 @@ static NSString* detectBinary(const std::string& customPath, const char* name) {
     NSTextField* _fileTypesField;
     NSPopUpButton* _streamingMethodPopup;
     NSPopUpButton* _streamingQualityPopup;
+    NSPopUpButton* _browserCookiesPopup;
     NSTextField* _streamingDomainsField;
     NSTextField* _ytdlpPathField;
     NSTextField* _ffmpegPathField;
@@ -324,8 +325,32 @@ static NSString* detectBinary(const std::string& customPath, const char* name) {
     else [_streamingQualityPopup selectItemAtIndex:0];
     [viewStream addSubview:_streamingQualityPopup];
 
+    // Browser Cookies Selection
+    NSTextField* cookieLabel = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 168, 140, 20)];
+    cookieLabel.stringValue = @"Browser Cookies:";
+    cookieLabel.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+    cookieLabel.editable = NO;
+    cookieLabel.bezeled = NO;
+    cookieLabel.drawsBackground = NO;
+    [viewStream addSubview:cookieLabel];
+
+    _browserCookiesPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(165, 165, 340, 26) pullsDown:NO];
+    [_browserCookiesPopup addItemsWithTitles:@[
+        @"None (Default / Maximum Line Speed)",
+        @"Google Chrome",
+        @"Brave Browser",
+        @"Safari",
+        @"Firefox"
+    ]];
+    if (settings.browser_cookies == "chrome") [_browserCookiesPopup selectItemAtIndex:1];
+    else if (settings.browser_cookies == "brave") [_browserCookiesPopup selectItemAtIndex:2];
+    else if (settings.browser_cookies == "safari") [_browserCookiesPopup selectItemAtIndex:3];
+    else if (settings.browser_cookies == "firefox") [_browserCookiesPopup selectItemAtIndex:4];
+    else [_browserCookiesPopup selectItemAtIndex:0];
+    [viewStream addSubview:_browserCookiesPopup];
+
     // Custom Streaming Domains
-    NSTextField* sitesLabel = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 168, 500, 20)];
+    NSTextField* sitesLabel = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 140, 500, 20)];
     sitesLabel.stringValue = @"Supported Streaming Domains (comma-separated, add custom domains):";
     sitesLabel.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
     sitesLabel.editable = NO;
@@ -333,12 +358,12 @@ static NSString* detectBinary(const std::string& customPath, const char* name) {
     sitesLabel.drawsBackground = NO;
     [viewStream addSubview:sitesLabel];
 
-    _streamingDomainsField = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 118, 500, 48)];
+    _streamingDomainsField = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 95, 500, 42)];
     _streamingDomainsField.stringValue = [NSString stringWithUTF8String:settings.streaming_domains.c_str()];
     _streamingDomainsField.font = [NSFont monospacedSystemFontOfSize:10 weight:NSFontWeightRegular];
     [viewStream addSubview:_streamingDomainsField];
 
-    NSButton* resetSitesBtn = [[NSButton alloc] initWithFrame:NSMakeRect(360, 88, 160, 26)];
+    NSButton* resetSitesBtn = [[NSButton alloc] initWithFrame:NSMakeRect(360, 68, 160, 24)];
     resetSitesBtn.title = @"Reset Sites to Default";
     resetSitesBtn.bezelStyle = NSBezelStyleRounded;
     resetSitesBtn.font = [NSFont systemFontOfSize:11];
@@ -347,7 +372,7 @@ static NSString* detectBinary(const std::string& customPath, const char* name) {
     [viewStream addSubview:resetSitesBtn];
 
     // Tools Paths & Detection Status
-    NSTextField* toolsHeader = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 92, 330, 20)];
+    NSTextField* toolsHeader = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 72, 330, 20)];
     toolsHeader.stringValue = @"🛠 Extraction Tools (Auto-detected or custom path):";
     toolsHeader.font = [NSFont systemFontOfSize:11 weight:NSFontWeightBold];
     toolsHeader.editable = NO;
@@ -517,6 +542,15 @@ static NSString* detectBinary(const std::string& customPath, const char* name) {
             case 3: s.streaming_quality = "480p"; break;
             case 4: s.streaming_quality = "audio_only"; break;
             default: s.streaming_quality = "best"; break;
+        }
+    }
+    if (_browserCookiesPopup) {
+        switch (_browserCookiesPopup.indexOfSelectedItem) {
+            case 1: s.browser_cookies = "chrome"; break;
+            case 2: s.browser_cookies = "brave"; break;
+            case 3: s.browser_cookies = "safari"; break;
+            case 4: s.browser_cookies = "firefox"; break;
+            default: s.browser_cookies = "none"; break;
         }
     }
     if (_ytdlpPathField) {

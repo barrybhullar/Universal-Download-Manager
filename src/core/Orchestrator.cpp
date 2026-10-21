@@ -289,17 +289,48 @@ bool Orchestrator::is_torrent(const std::string& id) const {
     return torrent_engine_ && torrent_engine_->has_torrent(id);
 }
 
-std::string Orchestrator::prebuffer_download(const std::string& url, const std::string& filename, const std::string& dest_dir, int64_t total_size) {
+std::string Orchestrator::prebuffer_download(const std::string& url, const std::string& filename, const std::string& dest_dir, int64_t total_size, bool force_new) {
     NewDownloadRequestCallback cb_to_fire;
     std::string rec_id, rec_url, rec_filename, rec_dest_dir;
 
     {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
 
-        // 10-Second Deduplication
+        // Duplicate Check (unless explicitly forced)
+        if (!force_new) {
+            // 1. Is there an active download already in progress for this URL?
+            for (const auto& [tid, task] : tasks_) {
+                if (task) {
+                    const auto& rec = task->get_record();
+                    if ((rec.status == "downloading" || rec.status == "queued" || rec.status == "connecting") && rec.source_url == url) {
+                        std::cout << "[UDM] Active download already in progress for URL: " << url << " (ID: " << tid << ")" << std::endl;
+                        if (duplicate_cb_) {
+                            duplicate_cb_(tid, rec, "already_downloading");
+                        }
+                        return tid;
+                    }
+                }
+            }
+
+            // 2. Was this URL already downloaded and completed on disk?
+            auto existing = db_->find_download_by_url(url);
+            if (existing && existing->status == "completed") {
+                std::string full_path = existing->destination_dir + "/" + existing->filename;
+                std::error_code ec;
+                if (std::filesystem::exists(full_path, ec)) {
+                    std::cout << "[UDM] URL already completed on disk: " << full_path << " (ID: " << existing->id << ")" << std::endl;
+                    if (duplicate_cb_) {
+                        duplicate_cb_(existing->id, *existing, "already_completed");
+                    }
+                    return existing->id;
+                }
+            }
+        }
+
+        // 10-Second Debounce Window for identical requests
         auto now = std::chrono::steady_clock::now();
         auto it = recent_urls_.find(url);
-        if (it != recent_urls_.end()) {
+        if (it != recent_urls_.end() && !force_new) {
             auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - it->second).count();
             if (elapsed < 10) {
                 for (const auto& [tid, task] : tasks_) {

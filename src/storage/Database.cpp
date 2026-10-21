@@ -209,6 +209,79 @@ std::vector<DownloadRecord> Database::get_all_downloads() {
     return list;
 }
 
+std::optional<DownloadRecord> Database::find_download_by_url(const std::string& url) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_ || url.empty()) return std::nullopt;
+
+    const char* sql = "SELECT id, filename, source_url, destination_dir, total_size, downloaded_size, status, progress, speed_bps, created_at FROM downloads WHERE source_url = ? ORDER BY id DESC LIMIT 1;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        return std::nullopt;
+    }
+
+    auto safe_text = [](sqlite3_stmt* s, int col) -> std::string {
+        const unsigned char* t = sqlite3_column_text(s, col);
+        return t ? reinterpret_cast<const char*>(t) : "";
+    };
+
+    sqlite3_bind_text(stmt, 1, url.c_str(), -1, SQLITE_TRANSIENT);
+    std::optional<DownloadRecord> res = std::nullopt;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        DownloadRecord dl;
+        dl.id = safe_text(stmt, 0);
+        dl.filename = safe_text(stmt, 1);
+        dl.source_url = safe_text(stmt, 2);
+        dl.destination_dir = safe_text(stmt, 3);
+        dl.total_size = sqlite3_column_int64(stmt, 4);
+        dl.downloaded_size = sqlite3_column_int64(stmt, 5);
+        dl.status = safe_text(stmt, 6);
+        dl.progress = sqlite3_column_double(stmt, 7);
+        dl.speed_bps = sqlite3_column_int64(stmt, 8);
+        dl.created_at = safe_text(stmt, 9);
+        dl.eta = "--:--:--";
+        res = dl;
+    }
+    sqlite3_finalize(stmt);
+    return res;
+}
+
+std::optional<DownloadRecord> Database::find_download_by_path(const std::string& dir, const std::string& filename) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_ || dir.empty() || filename.empty()) return std::nullopt;
+
+    const char* sql = "SELECT id, filename, source_url, destination_dir, total_size, downloaded_size, status, progress, speed_bps, created_at FROM downloads WHERE destination_dir = ? AND filename = ? ORDER BY id DESC LIMIT 1;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        return std::nullopt;
+    }
+
+    auto safe_text = [](sqlite3_stmt* s, int col) -> std::string {
+        const unsigned char* t = sqlite3_column_text(s, col);
+        return t ? reinterpret_cast<const char*>(t) : "";
+    };
+
+    sqlite3_bind_text(stmt, 1, dir.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, filename.c_str(), -1, SQLITE_TRANSIENT);
+    std::optional<DownloadRecord> res = std::nullopt;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        DownloadRecord dl;
+        dl.id = safe_text(stmt, 0);
+        dl.filename = safe_text(stmt, 1);
+        dl.source_url = safe_text(stmt, 2);
+        dl.destination_dir = safe_text(stmt, 3);
+        dl.total_size = sqlite3_column_int64(stmt, 4);
+        dl.downloaded_size = sqlite3_column_int64(stmt, 5);
+        dl.status = safe_text(stmt, 6);
+        dl.progress = sqlite3_column_double(stmt, 7);
+        dl.speed_bps = sqlite3_column_int64(stmt, 8);
+        dl.created_at = safe_text(stmt, 9);
+        dl.eta = "--:--:--";
+        res = dl;
+    }
+    sqlite3_finalize(stmt);
+    return res;
+}
+
 bool Database::delete_download(const std::string& id, bool delete_file) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!db_) return false;
@@ -300,6 +373,7 @@ AppSettings Database::get_settings() {
         else if (k == "streaming_domains" && !v.empty()) s.streaming_domains = v;
         else if (k == "streaming_method" && !v.empty()) s.streaming_method = v;
         else if (k == "streaming_quality" && !v.empty()) s.streaming_quality = v;
+        else if (k == "browser_cookies") s.browser_cookies = v;
         else if (k == "ytdlp_path") s.ytdlp_path = v;
         else if (k == "ffmpeg_path") s.ffmpeg_path = v;
     }
@@ -332,6 +406,7 @@ bool Database::save_settings(const AppSettings& settings) {
     set_val("streaming_domains", settings.streaming_domains);
     set_val("streaming_method", settings.streaming_method);
     set_val("streaming_quality", settings.streaming_quality);
+    set_val("browser_cookies", settings.browser_cookies);
     set_val("ytdlp_path", settings.ytdlp_path);
     set_val("ffmpeg_path", settings.ffmpeg_path);
 

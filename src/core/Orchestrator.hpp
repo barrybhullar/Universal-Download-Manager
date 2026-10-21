@@ -35,7 +35,7 @@ public:
     std::string add_magnet(const std::string& magnet_uri, const std::string& dest_dir = "");
     bool is_torrent(const std::string& id) const;
     std::shared_ptr<TorrentEngine> get_torrent_engine() { return torrent_engine_; }
-    std::string prebuffer_download(const std::string& url, const std::string& filename = "", const std::string& dest_dir = "", int64_t total_size = 0);
+    std::string prebuffer_download(const std::string& url, const std::string& filename = "", const std::string& dest_dir = "", int64_t total_size = 0, bool force_new = false);
     void commit_download(const std::string& id, const std::string& filename = "", const std::string& dest_dir = "");
     void download_later(const std::string& id, const std::string& filename = "", const std::string& dest_dir = "");
     void discard_download(const std::string& id);
@@ -57,6 +57,9 @@ public:
 
     using NewDownloadRequestCallback = std::function<void(std::string id, std::string url, std::string filename, std::string dest_dir)>;
     void register_new_download_request_callback(NewDownloadRequestCallback cb) { new_download_request_cb_ = cb; }
+
+    using DuplicateDownloadCallback = std::function<void(std::string id, DownloadRecord record, std::string reason)>;
+    void register_duplicate_download_callback(DuplicateDownloadCallback cb) { duplicate_cb_ = cb; }
 
     std::string suggest_subfolder_for_file_pub(const std::string& filename, const std::string& base_dir) { return suggest_subfolder_for_file(filename, base_dir); }
     std::string clean_filename_from_url_pub(const std::string& url) { return clean_filename_from_url(url); }
@@ -80,6 +83,7 @@ private:
     std::recursive_mutex mutex_;
     ProgressCallback global_callback_;
     NewDownloadRequestCallback new_download_request_cb_;
+    DuplicateDownloadCallback duplicate_cb_;
 };
 
 } // namespace turbobond

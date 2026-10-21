@@ -47,10 +47,20 @@ void test_edge_case_orchestrator() {
 
     // Duplicate handling: same URL returns existing active task ID (IDM-style deduplication)
     std::string url = "https://speed.cloudflare.com/__down?bytes=1024";
+    bool dup_fired = false;
+    std::string dup_reason = "";
+    orch.register_duplicate_download_callback([&](std::string id, DownloadRecord r, std::string reason) {
+        (void)id; (void)r;
+        dup_fired = true;
+        dup_reason = reason;
+    });
+
     std::string id1 = orch.add_download(url, "test1.bin", "/tmp");
     std::string id2 = orch.add_download(url, "test2.bin", "/tmp");
     assert(!id1.empty() && !id2.empty());
     assert(id1 == id2); // Deduplication in effect
+    assert(dup_fired == true);
+    assert(dup_reason == "already_downloading");
 
     // Distinct URLs produce distinct IDs
     std::string id3 = orch.add_download("https://speed.cloudflare.com/__down?bytes=2048", "test3.bin", "/tmp");
@@ -197,11 +207,13 @@ void test_streaming_configuration() {
     assert(s.streaming_domains.find("twitch.tv") != std::string::npos);
     assert(s.streaming_method == "auto");
     assert(s.streaming_quality == "best");
+    assert(s.browser_cookies == "none");
 
     // Update settings with custom streaming sites, custom binary paths, and quality
     s.streaming_domains = "youtube.com,vimeo.com,customsite.tv,mysite.org";
     s.streaming_method = "direct";
     s.streaming_quality = "1080p";
+    s.browser_cookies = "brave";
     s.ytdlp_path = "/opt/homebrew/bin/yt-dlp";
     s.ffmpeg_path = "/opt/homebrew/bin/ffmpeg";
     assert(db.save_settings(s) == true);
@@ -211,8 +223,30 @@ void test_streaming_configuration() {
     assert(reloaded.streaming_domains == "youtube.com,vimeo.com,customsite.tv,mysite.org");
     assert(reloaded.streaming_method == "direct");
     assert(reloaded.streaming_quality == "1080p");
+    assert(reloaded.browser_cookies == "brave");
     assert(reloaded.ytdlp_path == "/opt/homebrew/bin/yt-dlp");
     assert(reloaded.ffmpeg_path == "/opt/homebrew/bin/ffmpeg");
+
+    // Test find_download_by_url and find_download_by_path
+    DownloadRecord dup_rec;
+    dup_rec.id = "test_dup_101";
+    dup_rec.source_url = "https://example.com/unique_video.mp4";
+    dup_rec.destination_dir = "/tmp";
+    dup_rec.filename = "unique_video.mp4";
+    dup_rec.status = "completed";
+    dup_rec.total_size = 8000;
+    dup_rec.downloaded_size = 8000;
+    dup_rec.created_at = "2026-10-21 12:00:00";
+    assert(db.save_download(dup_rec) == true);
+
+    auto found_u = db.find_download_by_url("https://example.com/unique_video.mp4");
+    assert(found_u.has_value());
+    assert(found_u->id == "test_dup_101");
+    assert(found_u->filename == "unique_video.mp4");
+
+    auto found_p = db.find_download_by_path("/tmp", "unique_video.mp4");
+    assert(found_p.has_value());
+    assert(found_p->id == "test_dup_101");
 
     clean_db_files(test_db);
     std::cout << "[PASS] Streaming configuration & persistence verified!\n" << std::endl;

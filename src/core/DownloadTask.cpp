@@ -959,13 +959,28 @@ void DownloadTask::run_ytdlp() {
     args.push_back("--progress-template");
     args.push_back("DOWNLOAD_PROGRESS:%(progress.downloaded_bytes)s:%(progress.total_bytes)s:%(progress.speed)s:%(progress.eta)s:%(progress.filename)s");
     args.push_back("--no-playlist");
-    args.push_back("--no-cookies");
     args.push_back("--no-mtime");
+
+    // YouTube Acceleration: Bypass SABR rate-limiting via android client API
+    args.push_back("--extractor-args");
+    args.push_back("youtube:player_client=android,web");
+
+    // Auto-reconnect dropped or throttled streams if speed drops below 100K
+    args.push_back("--throttled-rate");
+    args.push_back("100K");
+
+    // Concurrent multi-fragment chunk downloads
     int num_streams = (settings.max_connections > 0) ? settings.max_connections : 16;
     args.push_back("-N");
     args.push_back(std::to_string(num_streams));
     args.push_back("--buffer-size");
     args.push_back("16M");
+
+    // Browser cookies if configured
+    if (!settings.browser_cookies.empty() && settings.browser_cookies != "none") {
+        args.push_back("--cookies-from-browser");
+        args.push_back(settings.browser_cookies);
+    }
 
     if (is_audio_only) {
         args.push_back("-x");

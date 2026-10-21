@@ -116,6 +116,7 @@
     NSTextField* _resumeLabel;
     IDMProgressBarView* _progressBar;
     NSButton* _detailsBtn;
+    NSButton* _openFolderBtn;
     NSButton* _pauseBtn;
     NSButton* _cancelBtn;
 
@@ -219,6 +220,14 @@
     _detailsBtn.target = self;
     _detailsBtn.action = @selector(onToggleDetailsClicked);
     [tabViewContent addSubview:_detailsBtn];
+
+    _openFolderBtn = [[NSButton alloc] initWithFrame:NSMakeRect(260, 4, 96, 24)];
+    _openFolderBtn.title = @"Open Folder";
+    _openFolderBtn.bezelStyle = NSBezelStyleRounded;
+    _openFolderBtn.target = self;
+    _openFolderBtn.action = @selector(onOpenFolderClicked);
+    _openFolderBtn.hidden = YES;
+    [tabViewContent addSubview:_openFolderBtn];
 
     _pauseBtn = [[NSButton alloc] initWithFrame:NSMakeRect(360, 4, 80, 24)];
     _pauseBtn.title = @"Pause";
@@ -343,6 +352,7 @@
 
         _progressBar.frame = NSMakeRect(16, 230, 508, 16);
         _detailsBtn.frame = NSMakeRect(16, 202, 110, 24);
+        _openFolderBtn.frame = NSMakeRect(260, 202, 96, 24);
         _pauseBtn.frame = NSMakeRect(360, 202, 80, 24);
         _cancelBtn.frame = NSMakeRect(444, 202, 80, 24);
     } else {
@@ -370,6 +380,7 @@
 
         _progressBar.frame = NSMakeRect(16, 32, 508, 16);
         _detailsBtn.frame = NSMakeRect(16, 4, 110, 24);
+        _openFolderBtn.frame = NSMakeRect(260, 4, 96, 24);
         _pauseBtn.frame = NSMakeRect(360, 4, 80, 24);
         _cancelBtn.frame = NSMakeRect(444, 4, 80, 24);
     }
@@ -436,24 +447,28 @@
         _pauseBtn.title = @"Pause";
         _pauseBtn.enabled = YES;
         _cancelBtn.title = @"Cancel";
+        _openFolderBtn.hidden = YES;
     } else if (target->status == "completed") {
         _statusLabel.stringValue = @"Complete";
         _statusLabel.textColor = [NSColor systemGreenColor];
         _pauseBtn.title = @"Open File";
         _pauseBtn.enabled = YES;
         _cancelBtn.title = @"Close";
+        _openFolderBtn.hidden = NO;
     } else if (target->status == "error") {
         _statusLabel.stringValue = @"Error (Failed / Unreachable)";
         _statusLabel.textColor = [NSColor systemRedColor];
         _pauseBtn.title = @"Retry";
         _pauseBtn.enabled = YES;
         _cancelBtn.title = @"Close";
+        _openFolderBtn.hidden = YES;
     } else {
         _statusLabel.stringValue = @"Paused";
         _statusLabel.textColor = [NSColor secondaryLabelColor];
         _pauseBtn.title = @"Resume";
         _pauseBtn.enabled = YES;
         _cancelBtn.title = @"Close";
+        _openFolderBtn.hidden = YES;
     }
 
     double t_mb = static_cast<double>(target->total_size) / (1024.0 * 1024.0);
@@ -485,6 +500,24 @@
     _connBar.segments = _currentSegments;
     [_connBar setNeedsDisplay:YES];
     [_streamsTable reloadData];
+}
+
+- (void)onOpenFolderClicked {
+    if (!_orchestrator) return;
+    auto dls = _orchestrator->get_all_downloads();
+    for (const auto& dl : dls) {
+        if (dl.id == _downloadId) {
+            std::string full_path = dl.destination_dir + "/" + dl.filename;
+            NSString* p = [NSString stringWithUTF8String:full_path.c_str()];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:p]) {
+                [[NSWorkspace sharedWorkspace] selectFile:p inFileViewerRootedAtPath:@""];
+            } else {
+                NSString* dir = [NSString stringWithUTF8String:dl.destination_dir.c_str()];
+                [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:dir isDirectory:YES]];
+            }
+            break;
+        }
+    }
 }
 
 - (void)onPauseClicked {

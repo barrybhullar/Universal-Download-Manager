@@ -265,6 +265,15 @@
                 }
             });
         });
+
+        _orchestrator->register_duplicate_download_callback([weakSelf](std::string /*id*/, turbobond::DownloadRecord record, std::string reason) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                MainWindowController* strongSelf = weakSelf;
+                if (strongSelf) {
+                    [strongSelf handleDuplicateDownload:record reason:reason];
+                }
+            });
+        });
     }
 }
 
@@ -509,6 +518,8 @@
     addSep();
     addSquareBtn(@"Delete",      @"trash.fill",              [NSColor colorWithRed:0.45 green:0.55 blue:0.65 alpha:1.0], @selector(onDeleteClicked));
     addSquareBtn(@"Delete C...", @"xmark.bin.fill",          [NSColor colorWithRed:0.88 green:0.22 blue:0.42 alpha:1.0], @selector(onDeleteCompletedClicked));
+    addSep();
+    addSquareBtn(@"Open Folder", @"folder.fill",             [NSColor colorWithRed:0.25 green:0.65 blue:0.95 alpha:1.0], @selector(onOpenFolderClicked));
     addSep();
     addSquareBtn(@"Options",     @"gearshape.fill",          [NSColor colorWithRed:0.55 green:0.28 blue:0.88 alpha:1.0], @selector(onPreferencesClicked));
     addSquareBtn(@"Scheduler",   @"clock.fill",              [NSColor colorWithRed:0.90 green:0.30 blue:0.42 alpha:1.0], @selector(onSchedulerClicked));
@@ -1355,6 +1366,165 @@
             }
         }
         [self openPopoutForDownloadId:dl.id];
+    }
+}
+
+- (void)onOpenPopoutContext {
+    NSInteger row = _tableView.clickedRow >= 0 ? _tableView.clickedRow : _tableView.selectedRow;
+    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
+        [self openPopoutForDownloadId:_displayedDownloads[row].id];
+    }
+}
+
+- (void)onOpenFileContext {
+    NSInteger row = _tableView.clickedRow >= 0 ? _tableView.clickedRow : _tableView.selectedRow;
+    if (row < 0 || row >= static_cast<NSInteger>(_displayedDownloads.size())) return;
+    const auto& dl = _displayedDownloads[row];
+    std::string full_path = dl.destination_dir + "/" + dl.filename;
+    NSString* p = [NSString stringWithUTF8String:full_path.c_str()];
+    if ([[NSFileManager defaultManager] fileExistsAtPath:p]) {
+        [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:p]];
+    } else {
+        NSAlert* alert = [[NSAlert alloc] init];
+        alert.messageText = @"File Not Available";
+        alert.informativeText = [NSString stringWithFormat:@"The file does not exist on disk yet:\n%@", p];
+        [alert runModal];
+    }
+}
+
+- (void)onOpenFolderContext {
+    NSInteger row = _tableView.clickedRow >= 0 ? _tableView.clickedRow : _tableView.selectedRow;
+    if (row < 0 || row >= static_cast<NSInteger>(_displayedDownloads.size())) return;
+    const auto& dl = _displayedDownloads[row];
+    std::string full_path = dl.destination_dir + "/" + dl.filename;
+    NSString* p = [NSString stringWithUTF8String:full_path.c_str()];
+    if ([[NSFileManager defaultManager] fileExistsAtPath:p]) {
+        [[NSWorkspace sharedWorkspace] selectFile:p inFileViewerRootedAtPath:@""];
+    } else {
+        NSString* dir = [NSString stringWithUTF8String:dl.destination_dir.c_str()];
+        if ([[NSFileManager defaultManager] fileExistsAtPath:dir]) {
+            [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:dir isDirectory:YES]];
+        } else {
+            NSString* homeDl = [NSHomeDirectory() stringByAppendingPathComponent:@"Downloads"];
+            [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:homeDl isDirectory:YES]];
+        }
+    }
+}
+
+- (void)onOpenFolderClicked {
+    NSInteger row = _tableView.selectedRow;
+    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
+        const auto& dl = _displayedDownloads[row];
+        std::string full_path = dl.destination_dir + "/" + dl.filename;
+        NSString* p = [NSString stringWithUTF8String:full_path.c_str()];
+        if ([[NSFileManager defaultManager] fileExistsAtPath:p]) {
+            [[NSWorkspace sharedWorkspace] selectFile:p inFileViewerRootedAtPath:@""];
+            return;
+        } else {
+            NSString* dir = [NSString stringWithUTF8String:dl.destination_dir.c_str()];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:dir]) {
+                [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:dir isDirectory:YES]];
+                return;
+            }
+        }
+    }
+    NSString* homeDl = [NSHomeDirectory() stringByAppendingPathComponent:@"Downloads"];
+    [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:homeDl isDirectory:YES]];
+}
+
+- (void)onResumeContext {
+    NSInteger row = _tableView.clickedRow >= 0 ? _tableView.clickedRow : _tableView.selectedRow;
+    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
+        _orchestrator->resume_download(_displayedDownloads[row].id);
+        [self refreshDownloads];
+    }
+}
+
+- (void)onPauseContext {
+    NSInteger row = _tableView.clickedRow >= 0 ? _tableView.clickedRow : _tableView.selectedRow;
+    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
+        _orchestrator->pause_download(_displayedDownloads[row].id);
+        [self refreshDownloads];
+    }
+}
+
+- (void)onDeleteContext {
+    NSInteger row = _tableView.clickedRow >= 0 ? _tableView.clickedRow : _tableView.selectedRow;
+    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
+        _orchestrator->delete_download(_displayedDownloads[row].id, false);
+        [self refreshDownloads];
+    }
+}
+
+- (void)onDeleteDiskContext {
+    NSInteger row = _tableView.clickedRow >= 0 ? _tableView.clickedRow : _tableView.selectedRow;
+    if (row < 0 || row >= static_cast<NSInteger>(_displayedDownloads.size())) return;
+    const auto& dl = _displayedDownloads[row];
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.messageText = @"Delete File from Disk";
+    alert.informativeText = [NSString stringWithFormat:@"Are you sure you want to permanently delete \"%s\" from disk?", dl.filename.c_str()];
+    [alert addButtonWithTitle:@"Delete"];
+    [alert addButtonWithTitle:@"Cancel"];
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        _orchestrator->delete_download(dl.id, true);
+        [self refreshDownloads];
+    }
+}
+
+- (void)handleDuplicateDownload:(const turbobond::DownloadRecord&)record reason:(const std::string&)reason {
+    if (reason == "already_downloading") {
+        NSAlert* alert = [[NSAlert alloc] init];
+        alert.messageText = @"Download Already Active";
+        alert.informativeText = [NSString stringWithFormat:
+            @"This file is already downloading:\n\n• File: %s\n• Progress: %.1f%%\n• URL: %s",
+            record.filename.c_str(), record.progress, record.source_url.c_str()];
+        [alert addButtonWithTitle:@"View Progress"];
+        [alert addButtonWithTitle:@"Dismiss"];
+        NSModalResponse resp = [alert runModal];
+        if (resp == NSAlertFirstButtonReturn) {
+            [self openPopoutForDownloadId:record.id];
+        }
+    } else if (reason == "already_completed") {
+        std::string full_path = record.destination_dir + "/" + record.filename;
+        NSAlert* alert = [[NSAlert alloc] init];
+        alert.messageText = @"Duplicate Download Detected";
+        alert.informativeText = [NSString stringWithFormat:
+            @"You have already completed downloading this file:\n\n• File: %s\n• Destination: %s\n\nWhat would you like to do?",
+            record.filename.c_str(), record.destination_dir.c_str()];
+        [alert addButtonWithTitle:@"Show in Finder"];
+        [alert addButtonWithTitle:@"Download Again (Replace)"];
+        [alert addButtonWithTitle:@"Auto-Rename & Download"];
+        [alert addButtonWithTitle:@"Cancel"];
+
+        NSModalResponse resp = [alert runModal];
+        if (resp == NSAlertFirstButtonReturn) {
+            NSString* p = [NSString stringWithUTF8String:full_path.c_str()];
+            [[NSWorkspace sharedWorkspace] selectFile:p inFileViewerRootedAtPath:@""];
+        } else if (resp == NSAlertSecondButtonReturn) {
+            if (_orchestrator) {
+                _orchestrator->restart_download(record.id);
+                [self openPopoutForDownloadId:record.id];
+                [self refreshDownloads];
+            }
+        } else if (resp == NSAlertThirdButtonReturn) {
+            std::filesystem::path p(record.filename);
+            std::string stem = p.stem().string();
+            std::string ext = p.extension().string();
+            int counter = 1;
+            std::string new_name;
+            while (true) {
+                std::string candidate = stem + " (" + std::to_string(counter) + ")" + ext;
+                if (!std::filesystem::exists(record.destination_dir + "/" + candidate)) {
+                    new_name = candidate;
+                    break;
+                }
+                counter++;
+            }
+            if (_orchestrator) {
+                _orchestrator->prebuffer_download(record.source_url, new_name, record.destination_dir, record.total_size, true);
+                [self refreshDownloads];
+            }
+        }
     }
 }
 
