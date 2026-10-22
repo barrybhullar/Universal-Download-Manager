@@ -233,6 +233,9 @@ void ExtensionBridge::handle_client(int client_fd) {
         std::string url = extract_json_val(body, "url");
         if (url.empty()) url = extract_json_val(body, "torrentId");
         std::string raw_filename = extract_json_val(body, "filename");
+        if (!raw_filename.empty()) {
+            raw_filename = Orchestrator::url_decode(raw_filename);
+        }
         // Security check: strictly sanitize against directory traversal
         std::string filename = std::filesystem::path(raw_filename).filename().string();
         std::string page_url = extract_json_val(body, "pageUrl");

@@ -123,7 +123,6 @@
   * Build DMG (`make dmg`).
   * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
   * Codesign check and user reminder.
-
 ## Phase 10: False "File Already Exists" Bug Fix, URL/Percent Decoding & Confirmation Dialog Layout Polish
 - [x] In `src/core/Orchestrator.hpp` & `src/core/Orchestrator.cpp`:
   * Implement `is_own_download_file(id, filepath)` to determine if a file on disk belongs to the actively prebuffering task.
@@ -140,3 +139,22 @@
   * Build DMG (`make dmg`).
   * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
   * Codesign check and user reminder.
+
+## Phase 11: Browser Dialog Suppression, Real Filename Sync (.mkv vs .bin), and Content-Disposition Detection
+- [x] In `extension/background.js`:
+  * Fix `onDeterminingFilename`: make listener synchronous, return `true` to signal async handling to Chrome, call `suggest({ filename: ... })` immediately after `cancel()` to cleanly terminate browser Save As dialog.
+  * Stop premature interception in `onCreated`: only cancel if previously marked cancelled or from UDM. Do not send unparsed empty filename from `onCreated`.
+  * Update `sendDownloadToApp` deduplication: allow incoming requests with real extensions to update/override generic `.bin` requests.
+- [x] In `src/net/ExtensionBridge.cpp` & `src/core/Orchestrator.cpp`:
+  * If `/add-download` receives an updated real filename for a pending task with a generic `.bin` name, update the task record and auto-suggest category.
+- [x] In `src/core/DownloadTask.cpp` & `src/core/DownloadTask.hpp`:
+  * Add `Content-Disposition` header parsing in `probe_header_cb`.
+  * In `probe_remote_file()`: if filename is generic fallback (`download_*.bin`), execute probe to extract real filename from server response headers.
+- [x] In `src/ui/DownloadConfirmationDialog.mm`:
+  * In `pollTaskStatus`: detect when task's filename changes from generic fallback to real filename, update UI fields and category dropdown dynamically.
+- [x] Verification Cascade:
+  * Run test suite (`make test`).
+  * Run clean build (`make clean && make all`).
+  * Build DMG (`make dmg`).
+  * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
+  * Codesign check and user verification.

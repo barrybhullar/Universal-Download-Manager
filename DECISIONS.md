@@ -82,3 +82,21 @@
   2. In `DownloadConfirmationDialog::onStartClicked`, check `!is_own_download_file` before alerting for on-disk file conflicts, preventing false collision warnings on the task's own prebuffered buffer file.
   3. Implement comprehensive URL decoding across `Orchestrator::clean_filename_from_url`, `prebuffer_download`, `DownloadConfirmationDialog`, and `extension/background.js` using `url_decode()` and `decodeURIComponent`.
   4. Expand confirmation dialog geometry to `620x260` for clean margins and unclipped text.
+
+### ADR-011: Browser Dialog Suppression, Filename Synchronization (.mkv vs .bin), and Content-Disposition Detection
+- **Date**: 2026-10-22
+- **Status**: Accepted
+- **Context**: When downloading files from CDN/worker links (e.g., Cloudflare Workers):
+  1. Chrome displayed its native "This page wants to save" Save As dialog simultaneously with UDM.
+  2. UDM showed a generic fallback filename `download_*.bin` in the dialog, whereas the browser knew the actual filename (`Kattalan.2026.2160p.4K.MMAX.WEB.mkv`).
+  - **Root Cause**:
+    1. In Chrome Extension API, `chrome.downloads.onDeterminingFilename` listener was declared `async`, returning a Promise. Chrome requires returning boolean `true` synchronously to await `suggest()`. Without synchronous `return true`, and without calling `suggest({ filename: ... })` when cancelling, Chrome defaults to opening its native "Save As" file picker.
+    2. `chrome.downloads.onCreated` fires before HTTP headers are received, when `downloadItem.filename` is empty `""`. `onCreated` dispatched this empty name to UDM, causing UDM to generate `download_*.bin`. Then, `sendDownloadToApp`'s 5s debounce dropped the subsequent `onDeterminingFilename` call containing the real `.mkv` filename.
+- **Decision**:
+  1. In `extension/background.js`:
+     - Make `onDeterminingFilename` listener synchronous and return `true` immediately to await async resolution.
+     - Call `suggest({ filename: downloadItem.filename || 'download' })` immediately after `chrome.downloads.cancel(downloadItem.id)`, cleanly closing Chrome's download dialog state machine.
+     - Restrict `onCreated` from sending unparsed/empty filenames when `onDeterminingFilename` is supported.
+     - In `sendDownloadToApp`, allow incoming requests with genuine file extensions (`.mkv`, `.mp4`, etc.) to update and override generic `.bin` requests rather than debouncing them.
+  2. In `DownloadTask.cpp`: Add `Content-Disposition` header parsing in probe headers and dynamically update fallback filenames.
+  3. In `DownloadConfirmationDialog.mm`: Dynamically observe task record filename updates via `pollTaskStatus` and update UI and destination folder.

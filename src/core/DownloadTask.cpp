@@ -1,4 +1,5 @@
 #include "DownloadTask.hpp"
+#include "Orchestrator.hpp"
 #include <curl/curl.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -194,6 +195,7 @@ struct ProbeHeaderData {
     int64_t total_size{0};
     bool supports_ranges{false};
     int http_code{200};
+    std::string content_disposition_filename;
 };
 
 static size_t probe_header_cb(char* buffer, size_t size, size_t nitems, void* userdata) {
@@ -217,6 +219,34 @@ static size_t probe_header_cb(char* buffer, size_t size, size_t nitems, void* us
     // Ignore headers from HTTP error responses (e.g. 403 Forbidden 31 bytes error body)
     if (data->http_code >= 400) {
         return total;
+    }
+
+    if (lower.find("content-disposition:") != std::string::npos) {
+        std::string h = header;
+        // Parse RFC 5987 / RFC 6266 filename*=UTF-8''...
+        size_t star_pos = h.find("filename*=");
+        if (star_pos != std::string::npos) {
+            size_t val_start = star_pos + 10;
+            size_t quote1 = h.find("''", val_start);
+            if (quote1 != std::string::npos) val_start = quote1 + 2;
+            size_t end = h.find_first_of(";\r\n", val_start);
+            std::string raw_fn = h.substr(val_start, (end == std::string::npos) ? std::string::npos : (end - val_start));
+            while (!raw_fn.empty() && (raw_fn.front() == ' ' || raw_fn.front() == '"')) raw_fn.erase(raw_fn.begin());
+            while (!raw_fn.empty() && (raw_fn.back() == ' ' || raw_fn.back() == '"' || raw_fn.back() == '\r' || raw_fn.back() == '\n')) raw_fn.pop_back();
+            data->content_disposition_filename = raw_fn;
+        } else {
+            size_t fn_pos = h.find("filename=");
+            if (fn_pos != std::string::npos) {
+                size_t val_start = fn_pos + 9;
+                while (val_start < h.size() && (h[val_start] == ' ' || h[val_start] == '"')) val_start++;
+                size_t val_end = val_start;
+                while (val_end < h.size() && h[val_end] != '"' && h[val_end] != ';' && h[val_end] != '\r' && h[val_end] != '\n') val_end++;
+                std::string raw_fn = h.substr(val_start, val_end - val_start);
+                while (!raw_fn.empty() && (raw_fn.front() == ' ' || raw_fn.front() == '"')) raw_fn.erase(raw_fn.begin());
+                while (!raw_fn.empty() && (raw_fn.back() == ' ' || raw_fn.back() == '"' || raw_fn.back() == '\r' || raw_fn.back() == '\n')) raw_fn.pop_back();
+                data->content_disposition_filename = raw_fn;
+            }
+        }
     }
 
     if (lower.find("accept-ranges: bytes") != std::string::npos) {
@@ -298,8 +328,9 @@ bool DownloadTask::probe_remote_file() {
         return (record_.total_size > 0);
     }
 
-    // If total_size was already provided (e.g. from browser extension or clen param), trust it!
-    if (record_.total_size > 0) {
+    bool has_dummy_filename = (record_.filename.rfind("download_", 0) == 0 || record_.filename.ends_with(".bin"));
+    // If total_size was already provided and filename is known, trust it!
+    if (record_.total_size > 0 && !has_dummy_filename) {
         supports_ranges_ = true;
         return true;
     }
@@ -419,6 +450,25 @@ bool DownloadTask::probe_remote_file() {
                 curl_easy_getinfo(curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &cl);
                 if (cl > 0) record_.total_size = cl;
             }
+        }
+    }
+
+    // Check if server provided real filename via Content-Disposition header
+    if (!probe.content_disposition_filename.empty()) {
+        std::string decoded_fn = Orchestrator::url_decode(probe.content_disposition_filename);
+        bool has_dummy = (record_.filename.rfind("download_", 0) == 0 || record_.filename.ends_with(".bin"));
+        if (!decoded_fn.empty() && (has_dummy || record_.filename.find('.') == std::string::npos)) {
+            std::string new_dir = record_.destination_dir;
+            if (db_) {
+                AppSettings s = db_->get_settings();
+                std::string cat_str = Orchestrator::category_to_string(Orchestrator::get_category(decoded_fn));
+                new_dir = s.default_download_dir + "/" + cat_str;
+            }
+            update_destination(decoded_fn, new_dir);
+            if (db_) {
+                db_->save_download(record_);
+            }
+            std::cout << "[UDM] Discovered real filename from Content-Disposition: " << decoded_fn << std::endl;
         }
     }
 

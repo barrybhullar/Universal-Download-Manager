@@ -309,6 +309,23 @@ static inline NSString* toNSString(const std::string& str) {
     auto task = _orchestrator->get_task(_downloadId);
     if (!task) return;
 
+    // Reactively update filename if task discovered true filename (via Content-Disposition or extension sync)
+    auto rec = task->get_record();
+    if (!rec.filename.empty() && rec.filename != _filename) {
+        bool currentIsDummy = (_filename.rfind("download_", 0) == 0 || _filename.ends_with(".bin") || _filename.find('.') == std::string::npos);
+        if (currentIsDummy && !rec.filename.ends_with(".bin") && rec.filename.find('.') != std::string::npos) {
+            _filename = rec.filename;
+            _filenameField.stringValue = toNSString(_filename);
+            NSString* cat = [self detectCategoryForFilename:_filename url:_url];
+            [_categoryPopUp selectItemWithTitle:cat];
+
+            NSString* homeDir = NSHomeDirectory();
+            NSString* newDir = [homeDir stringByAppendingPathComponent:[NSString stringWithFormat:@"Downloads/UDM Downloads/%@", cat]];
+            _destDirField.stringValue = newDir;
+            _destDir = toCppString(newDir);
+        }
+    }
+
     int64_t total = task->get_total_size();
 
     if (total > 0) {

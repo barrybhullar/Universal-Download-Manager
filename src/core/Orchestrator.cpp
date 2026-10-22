@@ -307,6 +307,21 @@ std::string Orchestrator::prebuffer_download(const std::string& url, const std::
                 if (task) {
                     const auto& rec = task->get_record();
                     if ((rec.status == "downloading" || rec.status == "queued" || rec.status == "connecting") && rec.source_url == url) {
+                        // Check if active download has generic fallback name and incoming has a real filename
+                        bool existing_is_dummy = (rec.filename.rfind("download_", 0) == 0 || rec.filename.ends_with(".bin"));
+                        if (!filename.empty() && existing_is_dummy && !filename.ends_with(".bin") && filename.find('.') != std::string::npos) {
+                            std::string decoded = url_decode(filename);
+                            AppSettings s = db_->get_settings();
+                            std::string new_dir = suggest_subfolder_for_file(decoded, s.default_download_dir);
+                            task->update_destination(decoded, new_dir);
+                            auto updated_rec = rec;
+                            updated_rec.filename = decoded;
+                            updated_rec.destination_dir = new_dir;
+                            db_->save_download(updated_rec);
+                            std::cout << "[UDM] Upgraded active download filename to real name: " << decoded << " -> " << new_dir << std::endl;
+                            return tid;
+                        }
+
                         std::cout << "[UDM] Active download already in progress for URL: " << url << " (ID: " << tid << ")" << std::endl;
                         if (duplicate_cb_) {
                             duplicate_cb_(tid, rec, "already_downloading");
@@ -338,7 +353,20 @@ std::string Orchestrator::prebuffer_download(const std::string& url, const std::
             auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - it->second).count();
             if (elapsed < 10) {
                 for (const auto& [tid, task] : tasks_) {
-                    if (task->get_record().source_url == url) {
+                    if (task && task->get_record().source_url == url) {
+                        auto rec = task->get_record();
+                        bool existing_is_dummy = (rec.filename.rfind("download_", 0) == 0 || rec.filename.ends_with(".bin"));
+                        if (!filename.empty() && existing_is_dummy && !filename.ends_with(".bin") && filename.find('.') != std::string::npos) {
+                            std::string decoded = url_decode(filename);
+                            AppSettings s = db_->get_settings();
+                            std::string new_dir = suggest_subfolder_for_file(decoded, s.default_download_dir);
+                            task->update_destination(decoded, new_dir);
+                            auto updated_rec = rec;
+                            updated_rec.filename = decoded;
+                            updated_rec.destination_dir = new_dir;
+                            db_->save_download(updated_rec);
+                            std::cout << "[UDM] Upgraded debounced download filename to real name: " << decoded << " -> " << new_dir << std::endl;
+                        }
                         return tid;
                     }
                 }

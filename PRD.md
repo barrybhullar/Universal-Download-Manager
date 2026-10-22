@@ -47,6 +47,10 @@ Users reported three core issues impacting daily use:
 - [x] Preferences window redesign: clean form alignment across all 6 tabs with expanded geometry (`640x530`).
 - [x] Video floating download trigger: positioned at top-right corner of video player at 20% opacity until hovered, with smooth 100% transition.
 - [x] Full format selection menu: supports 8K UHD (4320p), 4K UHD (2160p), 2K QHD (1440p), 1080p, 720p, 480p, 360p, Wave Lossless Audio (.wav), and MP3 (320 kbps).
-- [ ] Fix false "File Already Exists" conflict alert on active prebuffer downloads via `is_own_download_file()`.
-- [ ] Automatic URL/Percent decoding across filename extraction pipelines (`%28` ➔ `(`, `%29` ➔ `)`).
-- [ ] Confirmation dialog geometry widened to `620x260` with clean margins and widened inputs.
+- [x] Fix false "File Already Exists" conflict alert on active prebuffer downloads via `is_own_download_file()`.
+- [x] Automatic URL/Percent decoding across filename extraction pipelines (`%28` ➔ `(`, `%29` ➔ `)`).
+- [x] Confirmation dialog geometry widened to `620x260` with clean margins and widened inputs.
+- [ ] Suppress browser native "This page wants to save" Save As prompt via synchronous `return true` and `suggest()` in `onDeterminingFilename`.
+- [ ] Fix filename discrepancy (.bin vs .mkv): defer capture to `onDeterminingFilename` to capture true server-negotiated filename.
+- [ ] Allow real filenames with extensions to update debounced URLs instead of dropping them.
+- [ ] Add `Content-Disposition` parsing in C++ `DownloadTask` probe with live reactive UI update in `DownloadConfirmationDialog`.

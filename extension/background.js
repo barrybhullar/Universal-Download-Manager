@@ -401,44 +401,68 @@ function shouldCaptureDownload(downloadItem, autoCapture, captureFileTypes) {
 
 // 4a. Intercept in onDeterminingFilename: this PREVENTS Chrome from showing the native "Save As" dialog!
 if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
-    chrome.downloads.onDeterminingFilename.addListener(async (downloadItem, suggest) => {
-        const { autoCapture, capture_file_types } = await chrome.storage.local.get({
-            autoCapture: true,
-            capture_file_types: DEFAULT_CAPTURE_EXTS
-        });
-
-        const isAppRunning = await checkAppHealth();
-        if (!isAppRunning) {
+    chrome.downloads.onDeterminingFilename.addListener((downloadItem, suggest) => {
+        const url = downloadItem.finalUrl || downloadItem.url || '';
+        if (!url || url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('chrome-extension:')) {
             suggest();
-            return;
+            return false;
         }
 
-        if (shouldCaptureDownload(downloadItem, autoCapture, capture_file_types)) {
-            cancelledDownloadIds.add(downloadItem.id);
+        // Must run asynchronous handling and return true synchronously to prevent Chrome from opening "Save As"
+        (async () => {
             try {
-                chrome.downloads.cancel(downloadItem.id, () => {
-                    chrome.downloads.erase({ id: downloadItem.id });
+                const { autoCapture, capture_file_types } = await chrome.storage.local.get({
+                    autoCapture: true,
+                    capture_file_types: DEFAULT_CAPTURE_EXTS
                 });
-            } catch (_) {}
 
-            const url = downloadItem.finalUrl || downloadItem.url;
-            let origFn = downloadItem.filename || '';
-            if (origFn.includes('/') || origFn.includes('\\')) {
-                origFn = origFn.split(/[/\\]/).pop();
+                const isAppRunning = await checkAppHealth();
+                if (!isAppRunning || !shouldCaptureDownload(downloadItem, autoCapture, capture_file_types)) {
+                    suggest();
+                    return;
+                }
+
+                cancelledDownloadIds.add(downloadItem.id);
+
+                // 1. Cancel the browser download immediately
+                try {
+                    chrome.downloads.cancel(downloadItem.id, () => {
+                        chrome.downloads.erase({ id: downloadItem.id }, () => {
+                            if (chrome.runtime.lastError) {}
+                        });
+                    });
+                } catch (_) {}
+
+                // 2. CRITICAL: Always call suggest() with the item's filename
+                // This satisfies Chrome's filename determination state machine,
+                // finalizing the cancelled state and suppressing the native "This page wants to save" prompt!
+                try {
+                    suggest({ filename: downloadItem.filename || 'download' });
+                } catch (_) {}
+
+                // 3. Extract the server-resolved filename (Content-Disposition parsed by Chrome)
+                let origFn = downloadItem.filename || '';
+                if (origFn.includes('/') || origFn.includes('\\')) {
+                    origFn = origFn.split(/[/\\]/).pop();
+                }
+                try {
+                    origFn = decodeURIComponent(origFn);
+                } catch (_) {}
+
+                const sizeBytes = downloadItem.fileSize || downloadItem.totalBytes || downloadItem.sizeBytes || 0;
+                await sendDownloadToApp(url, origFn, sizeBytes, url.split('?')[0]);
+            } catch (err) {
+                console.warn('[UDM] Error during onDeterminingFilename:', err);
+                try { suggest(); } catch (_) {}
             }
-            try {
-                origFn = decodeURIComponent(origFn);
-            } catch (_) {}
-            const sizeBytes = downloadItem.fileSize || downloadItem.totalBytes || downloadItem.sizeBytes || 0;
-            await sendDownloadToApp(url, origFn, sizeBytes, url.split('?')[0]);
-            return false; // Do not proceed with browser download
-        }
+        })();
 
-        suggest();
+        // Return true synchronously to tell Chrome to wait for async resolution
+        return true;
     });
 }
 
-// 4b. Also catch in onCreated as fallback for immediate cancellation
+// 4b. Cleanup and fallback in onCreated
 chrome.downloads.onCreated.addListener(async (downloadItem) => {
     if (cancelledDownloadIds.has(downloadItem.id)) {
         try {
@@ -448,15 +472,16 @@ chrome.downloads.onCreated.addListener(async (downloadItem) => {
         return;
     }
 
-    const { autoCapture, capture_file_types } = await chrome.storage.local.get({
-        autoCapture: true,
-        capture_file_types: DEFAULT_CAPTURE_EXTS
-    });
+    // Only if onDeterminingFilename is not supported (e.g. non-Chromium fallback)
+    if (!chrome.downloads.onDeterminingFilename) {
+        const { autoCapture, capture_file_types } = await chrome.storage.local.get({
+            autoCapture: true,
+            capture_file_types: DEFAULT_CAPTURE_EXTS
+        });
 
-    const isAppRunning = await checkAppHealth();
-    if (!isAppRunning) return;
+        const isAppRunning = await checkAppHealth();
+        if (!isAppRunning || !shouldCaptureDownload(downloadItem, autoCapture, capture_file_types)) return;
 
-    if (shouldCaptureDownload(downloadItem, autoCapture, capture_file_types)) {
         cancelledDownloadIds.add(downloadItem.id);
         try {
             await chrome.downloads.cancel(downloadItem.id);
@@ -476,7 +501,7 @@ chrome.downloads.onCreated.addListener(async (downloadItem) => {
     }
 });
 
-// URL debounce cache to prevent duplicate download triggers
+// URL debounce cache with filename intelligence
 const recentSentUrls = new Map();
 
 // 5. Send direct download to UDM Desktop Application
@@ -488,14 +513,18 @@ async function sendDownloadToApp(url, filename = '', sizeBytes = 0, pageUrl = ''
     const now = Date.now();
     activeUdmUrls.set(url, now);
 
-    const lastSent = recentSentUrls.get(url);
-    if (lastSent && (now - lastSent) < 5000) {
-        console.log('[UDM] Debounced duplicate download request within 5s:', url);
-        return { success: true, debounced: true };
+    const prev = recentSentUrls.get(url);
+    const hasMeaningfulFilename = filename && filename.includes('.') && !filename.toLowerCase().endsWith('.bin');
+    if (prev && (now - prev.timestamp) < 5000) {
+        // If previous call had a dummy name (.bin or none) and this one has a real name, allow update!
+        if (!hasMeaningfulFilename || (prev.hasMeaningfulFilename && prev.filename === filename)) {
+            console.log('[UDM] Debounced duplicate download request within 5s:', url);
+            return { success: true, debounced: true };
+        }
     }
-    recentSentUrls.set(url, now);
-    for (const [u, ts] of recentSentUrls.entries()) {
-        if (now - ts > 20000) recentSentUrls.delete(u);
+    recentSentUrls.set(url, { timestamp: now, filename, hasMeaningfulFilename });
+    for (const [u, entry] of recentSentUrls.entries()) {
+        if (now - entry.timestamp > 20000) recentSentUrls.delete(u);
     }
 
     try {
