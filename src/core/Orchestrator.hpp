@@ -64,6 +64,9 @@ public:
     std::string suggest_subfolder_for_file_pub(const std::string& filename, const std::string& base_dir) { return suggest_subfolder_for_file(filename, base_dir); }
     std::string clean_filename_from_url_pub(const std::string& url) { return clean_filename_from_url(url); }
 
+    bool is_own_download_file(const std::string& id, const std::string& filepath) const;
+    static std::string url_decode(const std::string& str);
+
     AppSettings get_settings();
     void save_settings(const AppSettings& settings);
 
@@ -80,7 +83,7 @@ private:
     std::vector<NetworkAdapter> adapters_;
     std::unordered_map<std::string, std::shared_ptr<DownloadTask>> tasks_;
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> recent_urls_;
-    std::recursive_mutex mutex_;
+    mutable std::recursive_mutex mutex_;
     ProgressCallback global_callback_;
     NewDownloadRequestCallback new_download_request_cb_;
     DuplicateDownloadCallback duplicate_cb_;

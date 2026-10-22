@@ -123,3 +123,20 @@
   * Build DMG (`make dmg`).
   * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
   * Codesign check and user reminder.
+
+## Phase 10: False "File Already Exists" Bug Fix, URL/Percent Decoding & Confirmation Dialog Layout Polish
+- [x] In `src/core/Orchestrator.hpp` & `src/core/Orchestrator.cpp`:
+  * Implement `is_own_download_file(id, filepath)` to determine if a file on disk belongs to the actively prebuffering task.
+  * Implement `url_decode()` for cleaning percent-encoded characters (`%28` ➔ `(`, `%29` ➔ `)`, `%20` ➔ space, `%5B` ➔ `[`, `%5D` ➔ `]`) from URL filenames in `clean_filename_from_url` and `prebuffer_download`.
+- [x] In `src/ui/DownloadConfirmationDialog.mm`:
+  * Fix false "File Already Exists" conflict alert by checking `!is_own_download_file` before prompting user with Overwrite / Rename dialog.
+  * Clean filename with `stringByRemovingPercentEncoding` on initialization.
+  * Expand dialog geometry to `620x260` with clean margins, widened input fields (`478px`), and aligned buttons.
+- [x] In `extension/background.js`:
+  * Apply `decodeURIComponent` to intercepted download filenames.
+- [x] Verification Cascade:
+  * Run test suite (`make test`).
+  * Run clean build (`make clean && make all`).
+  * Build DMG (`make dmg`).
+  * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
+  * Codesign check and user reminder.

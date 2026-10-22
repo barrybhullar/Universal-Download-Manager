@@ -72,3 +72,13 @@
   1. Expand Preferences window to `640x530` with `_tabView` at `NSMakeRect(20, 60, 600, 445)`, standardizing a two-column form layout across all 6 tabs with 34-38px row intervals.
   2. Anchor the browser extension video button at the top-right corner of video elements with `opacity: 0.20` resting state, transitioning to `opacity: 1.0` on `:hover` or dropdown open.
   3. Support full multi-format selection: 8K UHD (4320p), 4K UHD (2160p), 2K QHD (1440p), 1080p, 720p, 480p, 360p, Wave Lossless Audio (.wav), and MP3 (320 kbps).
+
+### ADR-010: Disambiguation of Active Prebuffer File vs. Disk Conflict & URL Decoding
+- **Date**: 2026-10-22
+- **Status**: Accepted
+- **Context**: Clicking "Start Download" on the Download Confirmation Dialog triggered a false "File Already Exists" alert because the download task had already begun prebuffering the file to disk at line speed. Furthermore, filenames extracted from URLs retained raw percent-encoding (`%28`, `%29`, etc.).
+- **Decision**:
+  1. Add `is_own_download_file(id, filepath)` in `Orchestrator`.
+  2. In `DownloadConfirmationDialog::onStartClicked`, check `!is_own_download_file` before alerting for on-disk file conflicts, preventing false collision warnings on the task's own prebuffered buffer file.
+  3. Implement comprehensive URL decoding across `Orchestrator::clean_filename_from_url`, `prebuffer_download`, `DownloadConfirmationDialog`, and `extension/background.js` using `url_decode()` and `decodeURIComponent`.
+  4. Expand confirmation dialog geometry to `620x260` for clean margins and unclipped text.

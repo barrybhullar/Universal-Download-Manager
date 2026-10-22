@@ -95,7 +95,7 @@ static inline NSString* toNSString(const std::string& str) {
                           filename:(const std::string&)filename
                            destDir:(const std::string&)destDir
                       orchestrator:(std::shared_ptr<turbobond::Orchestrator>)orchestrator {
-    NSRect frame = NSMakeRect(0, 0, 560, 240);
+    NSRect frame = NSMakeRect(0, 0, 620, 260);
     NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable;
 
     NSWindow* window = [[NSWindow alloc] initWithContentRect:frame
@@ -106,9 +106,16 @@ static inline NSString* toNSString(const std::string& str) {
     if (self) {
         _downloadId = downloadId;
         _url = url;
-        _filename = filename;
         _destDir = destDir;
         _orchestrator = orchestrator;
+
+        NSString* rawFn = toNSString(filename);
+        NSString* cleanFn = [rawFn stringByRemovingPercentEncoding];
+        if (cleanFn && cleanFn.length > 0) {
+            _filename = toCppString(cleanFn);
+        } else {
+            _filename = filename;
+        }
 
         // Auto-detect Category
         NSString* detectedCat = [self detectCategoryForFilename:_filename url:_url];
@@ -157,7 +164,7 @@ static inline NSString* toNSString(const std::string& str) {
     cv.wantsLayer = YES;
 
     // Header label
-    NSTextField* headerLabel = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 202, 520, 22)];
+    NSTextField* headerLabel = [[NSTextField alloc] initWithFrame:NSMakeRect(24, 222, 572, 22)];
     headerLabel.stringValue = @"Enter download details or click Start Download:";
     headerLabel.font = [NSFont systemFontOfSize:13 weight:NSFontWeightBold];
     headerLabel.editable = NO;
@@ -166,7 +173,7 @@ static inline NSString* toNSString(const std::string& str) {
     [cv addSubview:headerLabel];
 
     // File name row (Address bar hidden per user request)
-    NSTextField* fnTitle = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 164, 90, 20)];
+    NSTextField* fnTitle = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 180, 90, 20)];
     fnTitle.stringValue = @"File Name:";
     fnTitle.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
     fnTitle.editable = NO;
@@ -175,7 +182,7 @@ static inline NSString* toNSString(const std::string& str) {
     fnTitle.alignment = NSTextAlignmentRight;
     [cv addSubview:fnTitle];
 
-    _filenameField = [[NSTextField alloc] initWithFrame:NSMakeRect(118, 162, 422, 24)];
+    _filenameField = [[NSTextField alloc] initWithFrame:NSMakeRect(118, 178, 478, 24)];
     _filenameField.stringValue = toNSString(_filename);
     _filenameField.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
     _filenameField.textColor = [NSColor controlTextColor];
@@ -189,7 +196,7 @@ static inline NSString* toNSString(const std::string& str) {
     [cv addSubview:_filenameField];
 
     // Category row
-    NSTextField* catTitle = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 126, 90, 20)];
+    NSTextField* catTitle = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 142, 90, 20)];
     catTitle.stringValue = @"Category:";
     catTitle.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
     catTitle.editable = NO;
@@ -198,7 +205,7 @@ static inline NSString* toNSString(const std::string& str) {
     catTitle.alignment = NSTextAlignmentRight;
     [cv addSubview:catTitle];
 
-    _categoryPopUp = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(118, 122, 200, 26) pullsDown:NO];
+    _categoryPopUp = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(118, 138, 220, 26) pullsDown:NO];
     [_categoryPopUp addItemsWithTitles:@[@"Video", @"Audio", @"Compressed", @"Documents", @"Programs", @"General"]];
     _categoryPopUp.target = self;
     _categoryPopUp.action = @selector(onCategoryChanged:);
@@ -207,7 +214,7 @@ static inline NSString* toNSString(const std::string& str) {
     [cv addSubview:_categoryPopUp];
 
     // Save To row
-    NSTextField* saveTitle = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 88, 90, 20)];
+    NSTextField* saveTitle = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 104, 90, 20)];
     saveTitle.stringValue = @"Save To:";
     saveTitle.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
     saveTitle.editable = NO;
@@ -216,7 +223,7 @@ static inline NSString* toNSString(const std::string& str) {
     saveTitle.alignment = NSTextAlignmentRight;
     [cv addSubview:saveTitle];
 
-    _destDirField = [[NSTextField alloc] initWithFrame:NSMakeRect(118, 86, 320, 24)];
+    _destDirField = [[NSTextField alloc] initWithFrame:NSMakeRect(118, 102, 378, 24)];
     _destDirField.stringValue = toNSString(_destDir);
     _destDirField.font = [NSFont systemFontOfSize:11];
     _destDirField.textColor = [NSColor controlTextColor];
@@ -229,7 +236,7 @@ static inline NSString* toNSString(const std::string& str) {
     _destDirField.toolTip = @"Target destination directory for this download";
     [cv addSubview:_destDirField];
 
-    NSButton* browseBtn = [[NSButton alloc] initWithFrame:NSMakeRect(444, 84, 96, 26)];
+    NSButton* browseBtn = [[NSButton alloc] initWithFrame:NSMakeRect(504, 98, 92, 30)];
     browseBtn.title = @"Browse...";
     browseBtn.bezelStyle = NSBezelStyleRounded;
     browseBtn.target = self;
@@ -238,7 +245,7 @@ static inline NSString* toNSString(const std::string& str) {
     [cv addSubview:browseBtn];
 
     // File size row
-    NSTextField* sizeTitle = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 52, 90, 20)];
+    NSTextField* sizeTitle = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 66, 90, 20)];
     sizeTitle.stringValue = @"File Size:";
     sizeTitle.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
     sizeTitle.editable = NO;
@@ -247,7 +254,7 @@ static inline NSString* toNSString(const std::string& str) {
     sizeTitle.alignment = NSTextAlignmentRight;
     [cv addSubview:sizeTitle];
 
-    _sizeLabel = [[NSTextField alloc] initWithFrame:NSMakeRect(118, 52, 422, 20)];
+    _sizeLabel = [[NSTextField alloc] initWithFrame:NSMakeRect(118, 66, 478, 20)];
     _sizeLabel.stringValue = @"Estimating size...";
     _sizeLabel.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
     _sizeLabel.editable = NO;
@@ -259,7 +266,7 @@ static inline NSString* toNSString(const std::string& str) {
     // Pre-buffering runs silently in background (UI box removed per user request)
 
     // Bottom Action Buttons
-    _cancelBtn = [[NSButton alloc] initWithFrame:NSMakeRect(20, 14, 100, 32)];
+    _cancelBtn = [[NSButton alloc] initWithFrame:NSMakeRect(24, 16, 100, 32)];
     _cancelBtn.title = @"Cancel";
     _cancelBtn.bezelStyle = NSBezelStyleRounded;
     _cancelBtn.target = self;
@@ -267,7 +274,7 @@ static inline NSString* toNSString(const std::string& str) {
     _cancelBtn.toolTip = @"Cancel and dismiss this download request";
     [cv addSubview:_cancelBtn];
 
-    _laterBtn = [[NSButton alloc] initWithFrame:NSMakeRect(280, 14, 130, 32)];
+    _laterBtn = [[NSButton alloc] initWithFrame:NSMakeRect(340, 16, 125, 32)];
     _laterBtn.title = @"Download Later";
     _laterBtn.bezelStyle = NSBezelStyleRounded;
     _laterBtn.target = self;
@@ -275,7 +282,7 @@ static inline NSString* toNSString(const std::string& str) {
     _laterBtn.toolTip = @"Save to download queue without starting transfer immediately";
     [cv addSubview:_laterBtn];
 
-    _startBtn = [[NSButton alloc] initWithFrame:NSMakeRect(414, 14, 130, 32)];
+    _startBtn = [[NSButton alloc] initWithFrame:NSMakeRect(472, 16, 125, 32)];
     _startBtn.title = @"Start Download";
     _startBtn.bezelStyle = NSBezelStyleRounded;
     _startBtn.keyEquivalent = @"\r";
@@ -376,7 +383,13 @@ static inline NSString* toNSString(const std::string& str) {
     // Check if a file with the same name already exists on disk
     std::string full_path = finalDir + "/" + finalName;
     std::error_code ec;
-    if (std::filesystem::exists(full_path, ec)) {
+
+    bool isOwnFile = false;
+    if (_orchestrator) {
+        isOwnFile = _orchestrator->is_own_download_file(_downloadId, full_path);
+    }
+
+    if (!isOwnFile && std::filesystem::exists(full_path, ec)) {
         NSAlert* alert = [[NSAlert alloc] init];
         alert.messageText = @"File Already Exists";
         alert.informativeText = [NSString stringWithFormat:

@@ -179,6 +179,27 @@ std::string Orchestrator::suggest_subfolder_for_file(const std::string& filename
     return target;
 }
 
+std::string Orchestrator::url_decode(const std::string& str) {
+    std::string out;
+    out.reserve(str.length());
+    for (size_t i = 0; i < str.length(); ++i) {
+        if (str[i] == '%' && i + 2 < str.length()) {
+            int hex_val = 0;
+            std::istringstream hex_stream(str.substr(i + 1, 2));
+            if (hex_stream >> std::hex >> hex_val) {
+                out += static_cast<char>(hex_val);
+                i += 2;
+                continue;
+            }
+        } else if (str[i] == '+') {
+            out += ' ';
+            continue;
+        }
+        out += str[i];
+    }
+    return out;
+}
+
 std::string Orchestrator::clean_filename_from_url(const std::string& url) {
     std::string lower_url = url;
     for (auto& c : lower_url) c = std::tolower(c);
@@ -190,24 +211,7 @@ std::string Orchestrator::clean_filename_from_url(const std::string& url) {
         size_t start = p + key.length() + 1;
         size_t end = u.find('&', start);
         std::string val = u.substr(start, (end == std::string::npos) ? std::string::npos : (end - start));
-        // Percent decode
-        std::string out;
-        for (size_t i = 0; i < val.length(); ++i) {
-            if (val[i] == '%' && i + 2 < val.length()) {
-                int hex_val = 0;
-                std::istringstream hex_stream(val.substr(i + 1, 2));
-                if (hex_stream >> std::hex >> hex_val) {
-                    out += static_cast<char>(hex_val);
-                    i += 2;
-                    continue;
-                }
-            } else if (val[i] == '+') {
-                out += ' ';
-                continue;
-            }
-            out += val[i];
-        }
-        return out;
+        return url_decode(val);
     };
 
     std::string param_fn = extract_query_param(url, "filename");
@@ -233,7 +237,7 @@ std::string Orchestrator::clean_filename_from_url(const std::string& url) {
     if (spos != std::string::npos && spos + 1 < clean.length()) {
         std::string name = clean.substr(spos + 1);
         if (!name.empty() && name.find('.') != std::string::npos) {
-            return name;
+            return url_decode(name);
         }
     }
 
@@ -343,7 +347,7 @@ std::string Orchestrator::prebuffer_download(const std::string& url, const std::
         recent_urls_[url] = now;
 
         AppSettings settings = db_->get_settings();
-        std::string final_name = filename.empty() ? clean_filename_from_url(url) : filename;
+        std::string final_name = filename.empty() ? clean_filename_from_url(url) : url_decode(filename);
         if (final_name.find('.') == std::string::npos) {
             std::string lower_u = url;
             for (auto& c : lower_u) c = std::tolower(c);
@@ -421,6 +425,25 @@ void Orchestrator::commit_download(const std::string& id, const std::string& fil
         rec.status = "downloading";
         db_->save_download(rec);
     }
+}
+
+bool Orchestrator::is_own_download_file(const std::string& id, const std::string& filepath) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    auto it = tasks_.find(id);
+    if (it != tasks_.end()) {
+        const auto& rec = it->second->get_record();
+        std::string own_path = rec.destination_dir + "/" + rec.filename;
+        if (own_path == filepath) {
+            return true;
+        }
+        std::error_code ec;
+        if (std::filesystem::exists(filepath, ec) && std::filesystem::exists(own_path, ec)) {
+            if (std::filesystem::equivalent(filepath, own_path, ec)) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 void Orchestrator::download_later(const std::string& id, const std::string& filename, const std::string& dest_dir) {

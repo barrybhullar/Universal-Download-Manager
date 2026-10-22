@@ -426,6 +426,9 @@ if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
             if (origFn.includes('/') || origFn.includes('\\')) {
                 origFn = origFn.split(/[/\\]/).pop();
             }
+            try {
+                origFn = decodeURIComponent(origFn);
+            } catch (_) {}
             const sizeBytes = downloadItem.fileSize || downloadItem.totalBytes || downloadItem.sizeBytes || 0;
             await sendDownloadToApp(url, origFn, sizeBytes, url.split('?')[0]);
             return false; // Do not proceed with browser download
@@ -465,6 +468,9 @@ chrome.downloads.onCreated.addListener(async (downloadItem) => {
         if (origFn.includes('/') || origFn.includes('\\')) {
             origFn = origFn.split(/[/\\]/).pop();
         }
+        try {
+            origFn = decodeURIComponent(origFn);
+        } catch (_) {}
         const sizeBytes = downloadItem.fileSize || downloadItem.totalBytes || downloadItem.sizeBytes || 0;
         await sendDownloadToApp(url, origFn, sizeBytes, url.split('?')[0]);
     }
@@ -476,6 +482,9 @@ const recentSentUrls = new Map();
 // 5. Send direct download to UDM Desktop Application
 async function sendDownloadToApp(url, filename = '', sizeBytes = 0, pageUrl = '') {
     if (!url) return { success: false, error: 'Empty URL' };
+    try {
+        if (filename) filename = decodeURIComponent(filename);
+    } catch (_) {}
     const now = Date.now();
     activeUdmUrls.set(url, now);
 
