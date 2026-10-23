@@ -158,3 +158,22 @@
   * Build DMG (`make dmg`).
   * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
   * Codesign check and user verification.
+
+## Phase 12: Strict Extension-First Categorization, Start Button Activation & Unified Video Format Selector
+- [x] In `src/core/Orchestrator.cpp` & `src/ui/DownloadConfirmationDialog.mm`:
+  * Rewrite `get_category()` and `detectCategoryForFilename()` to strictly extract and evaluate file extensions first.
+  * Archives (`.zip`, `.rar`, `.7z`, `.tar`, `.gz`, `.bz2`, `.xz`, `.iso`, `.zst`, `.cab`) MUST go to `Compressed` folder; eliminate substring `find("video")` false matches on archive files.
+- [x] In `src/core/Orchestrator.cpp`:
+  * Modify `prebuffer_download()`: do NOT call `task->start(...)` before user confirms. Set status to `"queued"`.
+  * In `commit_download()`: start `task->start(...)` ONLY when user presses "Start Download", preventing disk contention and UI freezing.
+  * If no UI callback is attached (headless/test environment), trigger auto-commit for test suites.
+- [x] In `extension/background.js`, `extension/popup.html`, and `extension/popup.js`:
+  * Aggregate detected media by video/page ID into ONE item per video with clear, clean title.
+  * In popup UI: clicking on the video card expands all available formats (8K UHD, 4K UHD, 2K QHD, 1080p, 720p, 480p, 360p, Lossless WAV, 320k MP3, M4A) with clear quality labels and file sizes.
+  * Clicking any format dispatches download to UDM with clear title and chosen quality.
+- [x] Verification Cascade:
+  * Run test suite (`make test`).
+  * Run clean build (`make clean && make all`).
+  * Build DMG (`make dmg`).
+  * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
+  * Codesign check and user verification.

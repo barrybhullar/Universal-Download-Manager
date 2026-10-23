@@ -41,6 +41,14 @@ void test_edge_case_orchestrator() {
     assert(orch.get_category("Installer.pkg") == Category::Programs);
     assert(orch.get_category("file_with_no_ext") == Category::Other);
 
+    // Test the exact bug reported: archives with "Video" in the filename MUST be Category::Compressed
+    assert(orch.get_category("Topaz AI Video.zip") == Category::Compressed);
+    assert(orch.get_category("Topaz_Video_Enhance_v5.zip") == Category::Compressed);
+    assert(orch.get_category("Video_Tutorial_Course.rar") == Category::Compressed);
+    assert(orch.get_category("My_Audio_Pack.7z") == Category::Compressed);
+    assert(orch.get_category("Video_Editor_Setup.dmg") == Category::Programs);
+    assert(orch.get_category("Audio_Driver.exe") == Category::Programs);
+
     // Magnet and Torrent identification
     assert(orch.get_category("https://releases.ubuntu.com/24.04/ubuntu-24.04-desktop-amd64.iso.torrent") == Category::Torrents);
     assert(orch.get_category("magnet:?xt=urn:btih:3b10b050b104bb7694579020a333e66e2299702b") == Category::Torrents);

@@ -104,54 +104,67 @@ Category Orchestrator::get_category(const std::string& filename) {
     std::string lower = filename;
     for (auto& c : lower) c = std::tolower(c);
 
-    if (lower.starts_with("magnet:?") || lower.ends_with(".torrent") || lower.find("torrent") != std::string::npos) {
+    if (lower.starts_with("magnet:?") || lower.ends_with(".torrent") || lower.find(".torrent") != std::string::npos) {
         return Category::Torrents;
     }
 
-    // Video extension or title keywords
-    if (lower.ends_with(".mp4") || lower.ends_with(".mkv") || lower.ends_with(".mov") ||
-        lower.ends_with(".avi") || lower.ends_with(".webm") || lower.ends_with(".flv") ||
-        lower.ends_with(".wmv") || lower.ends_with(".m4v") || lower.ends_with(".3gp") ||
-        lower.ends_with(".ts") || lower.ends_with(".mpg") || lower.ends_with(".mpeg") ||
-        lower.ends_with(".vob") || lower.find("youtube_video") != std::string::npos ||
-        lower.find("video_") != std::string::npos) {
-        return Category::Video;
+    // Extract file extension strictly
+    std::string ext = "";
+    size_t last_dot = lower.rfind('.');
+    if (last_dot != std::string::npos && last_dot + 1 < lower.length()) {
+        ext = lower.substr(last_dot + 1);
+        size_t q = ext.find_first_of("?# /\\");
+        if (q != std::string::npos) ext = ext.substr(0, q);
     }
 
-    // Audio / Music
-    if (lower.ends_with(".mp3") || lower.ends_with(".flac") || lower.ends_with(".wav") ||
-        lower.ends_with(".aac") || lower.ends_with(".m4a") || lower.ends_with(".ogg") ||
-        lower.ends_with(".opus") || lower.ends_with(".wma") || lower.ends_with(".alac") ||
-        lower.ends_with(".aiff") || lower.ends_with(".mid") || lower.ends_with(".midi") ||
-        lower.ends_with(".m4b") || lower.find("youtube_audio") != std::string::npos ||
-        lower.find("audio_") != std::string::npos) {
-        return Category::Music;
-    }
-
-    // Compressed
-    if (lower.ends_with(".zip") || lower.ends_with(".rar") || lower.ends_with(".7z") ||
-        lower.ends_with(".tar") || lower.ends_with(".gz") || lower.ends_with(".bz2") ||
-        lower.ends_with(".xz") || lower.ends_with(".tgz") || lower.ends_with(".iso") ||
-        lower.ends_with(".zst") || lower.ends_with(".cab")) {
+    // 1. Compressed Archives (MUST be evaluated by extension first so archives never become Video/Audio)
+    if (ext == "zip" || ext == "rar" || ext == "7z" || ext == "tar" || ext == "gz" ||
+        ext == "bz2" || ext == "xz" || ext == "tgz" || ext == "iso" || ext == "zst" ||
+        ext == "cab" || ext == "7zip") {
         return Category::Compressed;
     }
 
-    // Documents
-    if (lower.ends_with(".pdf") || lower.ends_with(".docx") || lower.ends_with(".doc") ||
-        lower.ends_with(".txt") || lower.ends_with(".xlsx") || lower.ends_with(".xls") ||
-        lower.ends_with(".pptx") || lower.ends_with(".ppt") || lower.ends_with(".csv") ||
-        lower.ends_with(".epub") || lower.ends_with(".rtf") || lower.ends_with(".odt") ||
-        lower.ends_with(".json") || lower.ends_with(".xml") || lower.ends_with(".md") ||
-        lower.ends_with(".pages") || lower.ends_with(".numbers") || lower.ends_with(".key")) {
+    // 2. Programs / Installers / Binaries
+    if (ext == "dmg" || ext == "pkg" || ext == "exe" || ext == "app" || ext == "msi" ||
+        ext == "apk" || ext == "deb" || ext == "rpm" || ext == "jar") {
+        return Category::Programs;
+    }
+
+    // 3. Documents
+    if (ext == "pdf" || ext == "docx" || ext == "doc" || ext == "txt" || ext == "xlsx" ||
+        ext == "xls" || ext == "pptx" || ext == "ppt" || ext == "csv" || ext == "epub" ||
+        ext == "rtf" || ext == "odt" || ext == "json" || ext == "xml" || ext == "md" ||
+        ext == "pages" || ext == "numbers" || ext == "key") {
         return Category::Documents;
     }
 
-    // Programs / Installers
-    if (lower.ends_with(".dmg") || lower.ends_with(".pkg") || lower.ends_with(".exe") ||
-        lower.ends_with(".app") || lower.ends_with(".msi") || lower.ends_with(".bin") ||
-        lower.ends_with(".apk") || lower.ends_with(".deb") || lower.ends_with(".rpm") ||
-        lower.ends_with(".jar")) {
+    // 4. Music / Audio
+    if (ext == "mp3" || ext == "flac" || ext == "wav" || ext == "aac" || ext == "m4a" ||
+        ext == "ogg" || ext == "opus" || ext == "wma" || ext == "alac" || ext == "aiff" ||
+        ext == "mid" || ext == "midi" || ext == "m4b") {
+        return Category::Music;
+    }
+
+    // 5. Video
+    if (ext == "mp4" || ext == "mkv" || ext == "mov" || ext == "avi" || ext == "webm" ||
+        ext == "flv" || ext == "wmv" || ext == "m4v" || ext == "3gp" || ext == "ts" ||
+        ext == "mpg" || ext == "mpeg" || ext == "vob" || ext == "m2ts") {
+        return Category::Video;
+    }
+
+    // 6. Generic .bin: binary installer
+    if (ext == "bin") {
         return Category::Programs;
+    }
+
+    // 7. Fallback hints ONLY if file had NO extension at all
+    if (ext.empty()) {
+        if (lower.find("youtube_video") != std::string::npos || lower.find("video_") != std::string::npos) {
+            return Category::Video;
+        }
+        if (lower.find("youtube_audio") != std::string::npos || lower.find("audio_") != std::string::npos) {
+            return Category::Music;
+        }
     }
 
     return Category::Other;
@@ -398,7 +411,7 @@ std::string Orchestrator::prebuffer_download(const std::string& url, const std::
         record.filename = final_name;
         record.destination_dir = final_dir;
         record.total_size = total_size;
-        record.status = "downloading";
+        record.status = "queued";
 
         auto t = std::time(nullptr);
         auto tm = *std::localtime(&t);
@@ -406,25 +419,13 @@ std::string Orchestrator::prebuffer_download(const std::string& url, const std::
         oss << std::put_time(&tm, "%Y-%m-%d %H:%M:%S");
         record.created_at = oss.str();
 
-        // Rule 4: Always call db_->save_download(record) BEFORE starting a DownloadTask thread!
         db_->save_download(record);
 
-        // Start background download task IMMEDIATELY so pre-buffering happens right away!
+        // Prepare task; workers will start strictly when user presses "Start Download"
         auto task = std::make_shared<DownloadTask>(record, db_, adapters_);
         tasks_[record.id] = task;
 
-        task->start([this](const DownloadRecord& rec, const std::vector<StreamSegment>& segs) {
-            ProgressCallback cb;
-            {
-                std::lock_guard<std::recursive_mutex> lock(mutex_);
-                cb = global_callback_;
-            }
-            if (cb) {
-                cb(rec, segs);
-            }
-        });
-
-        std::cout << "[UDM] Pre-buffering background download: " << record.filename << " (" << total_size << " bytes) -> " << record.destination_dir << std::endl;
+        std::cout << "[UDM] Registered download request: " << record.filename << " (" << total_size << " bytes) -> " << record.destination_dir << std::endl;
 
         cb_to_fire = new_download_request_cb_;
         rec_id = record.id;
@@ -436,6 +437,9 @@ std::string Orchestrator::prebuffer_download(const std::string& url, const std::
     // Rule 2: NEVER invoke UI callbacks while holding mutex_. Unlock first, then fire callback.
     if (cb_to_fire) {
         cb_to_fire(rec_id, rec_url, rec_filename, rec_dest_dir);
+    } else {
+        // If no UI dialog callback is registered (e.g. headless tests), commit & start automatically
+        commit_download(rec_id, rec_filename, rec_dest_dir);
     }
 
     return rec_id;
@@ -452,6 +456,20 @@ void Orchestrator::commit_download(const std::string& id, const std::string& fil
         task->update_destination(rec.filename, rec.destination_dir);
         rec.status = "downloading";
         db_->save_download(rec);
+
+        if (!task->is_running()) {
+            task->start([this](const DownloadRecord& r, const std::vector<StreamSegment>& segs) {
+                ProgressCallback cb;
+                {
+                    std::lock_guard<std::recursive_mutex> lk(mutex_);
+                    cb = global_callback_;
+                }
+                if (cb) {
+                    cb(r, segs);
+                }
+            });
+            std::cout << "[UDM] Started accelerated download for: " << rec.filename << " (" << rec.total_size << " bytes)" << std::endl;
+        }
     }
 }
 

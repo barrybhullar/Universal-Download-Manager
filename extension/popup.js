@@ -77,44 +77,165 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function renderDetectedMedia(items) {
         mediaContainer.style.display = 'block';
-        mediaCount.innerText = items.length;
         mediaList.innerHTML = '';
 
+        // Group detected items by video title/pageUrl into ONE unified entry per video
+        const videoGroups = new Map();
         items.forEach((item) => {
-            const row = document.createElement('div');
-            row.className = 'media-item';
+            let key = (item.title || 'Video').trim().toLowerCase();
+            if (!videoGroups.has(key)) {
+                videoGroups.set(key, {
+                    title: item.title || 'Detected Video',
+                    pageUrl: item.pageUrl || (activeTab ? activeTab.url : ''),
+                    type: item.type || 'video',
+                    streams: []
+                });
+            }
+            videoGroups.get(key).streams.push(item);
+        });
 
-            const sizeText = item.sizeBytes ? ` • ${formatBytes(item.sizeBytes)}` : '';
-            const icon = item.type === 'audio' ? '🎵' : '🎬';
+        mediaCount.innerText = videoGroups.size;
 
-            row.innerHTML = `
-                <div class="media-item-info">
-                    <span class="media-icon">${icon}</span>
-                    <div class="media-details">
-                        <span class="media-title" title="${item.title}">${item.title}</span>
-                        <span class="media-meta">${item.ext}${sizeText}</span>
+        videoGroups.forEach((group) => {
+            const card = document.createElement('div');
+            card.className = 'video-card expanded'; // expanded by default so formats are instantly visible
+
+            const isAudio = group.type === 'audio';
+            const icon = isAudio ? '🎵' : '🎬';
+
+            card.innerHTML = `
+                <div class="video-card-header">
+                    <div class="video-info">
+                        <span class="video-icon">${icon}</span>
+                        <div class="video-details">
+                            <span class="video-title" title="${group.title}">${group.title}</span>
+                            <span class="video-subtitle">${isAudio ? 'Audio Stream' : 'Video Detected'} • Click to toggle formats</span>
+                        </div>
+                    </div>
+                    <button class="btn-format-toggle">Formats ▼</button>
+                </div>
+                <div class="format-picker-body">
+                    ${!isAudio ? `
+                        <div class="format-category-title">Video Resolutions</div>
+                        <div class="format-row" data-quality="4320p" data-ext="mp4">
+                            <div class="format-left">
+                                <span class="format-chip uhd">8K</span>
+                                <span class="format-row-name">4320p — 8K Ultra HD (.mp4)</span>
+                            </div>
+                            <span class="format-row-btn">Download</span>
+                        </div>
+                        <div class="format-row" data-quality="2160p" data-ext="mp4">
+                            <div class="format-left">
+                                <span class="format-chip uhd">4K</span>
+                                <span class="format-row-name">2160p — 4K Ultra HD (.mp4)</span>
+                            </div>
+                            <span class="format-row-btn">Download</span>
+                        </div>
+                        <div class="format-row" data-quality="1440p" data-ext="mp4">
+                            <div class="format-left">
+                                <span class="format-chip qhd">2K</span>
+                                <span class="format-row-name">1440p — 2K Quad HD (.mp4)</span>
+                            </div>
+                            <span class="format-row-btn">Download</span>
+                        </div>
+                        <div class="format-row" data-quality="1080p" data-ext="mp4">
+                            <div class="format-left">
+                                <span class="format-chip fhd">1080p</span>
+                                <span class="format-row-name">1080p — Full HD (.mp4)</span>
+                            </div>
+                            <span class="format-row-btn">Download</span>
+                        </div>
+                        <div class="format-row" data-quality="720p" data-ext="mp4">
+                            <div class="format-left">
+                                <span class="format-chip fhd">720p</span>
+                                <span class="format-row-name">720p — HD (.mp4)</span>
+                            </div>
+                            <span class="format-row-btn">Download</span>
+                        </div>
+                        <div class="format-row" data-quality="480p" data-ext="mp4">
+                            <div class="format-left">
+                                <span class="format-chip">480p</span>
+                                <span class="format-row-name">480p — Standard SD (.mp4)</span>
+                            </div>
+                            <span class="format-row-btn">Download</span>
+                        </div>
+                        <div class="format-row" data-quality="360p" data-ext="mp4">
+                            <div class="format-left">
+                                <span class="format-chip">360p</span>
+                                <span class="format-row-name">360p — Mobile (.mp4)</span>
+                            </div>
+                            <span class="format-row-btn">Download</span>
+                        </div>
+                    ` : ''}
+
+                    <div class="format-category-title">Audio Formats</div>
+                    <div class="format-row" data-quality="Lossless" data-ext="wav">
+                        <div class="format-left">
+                            <span class="format-chip wav">WAV</span>
+                            <span class="format-row-name">Wave Lossless Audio (.wav)</span>
+                        </div>
+                        <span class="format-row-btn">Download</span>
+                    </div>
+                    <div class="format-row" data-quality="320k" data-ext="mp3">
+                        <div class="format-left">
+                            <span class="format-chip audio">MP3</span>
+                            <span class="format-row-name">High Quality MP3 (320 kbps) (.mp3)</span>
+                        </div>
+                        <span class="format-row-btn">Download</span>
+                    </div>
+                    <div class="format-row" data-quality="Original" data-ext="m4a">
+                        <div class="format-left">
+                            <span class="format-chip audio">M4A</span>
+                            <span class="format-row-name">Original Audio Track (.m4a)</span>
+                        </div>
+                        <span class="format-row-btn">Download</span>
                     </div>
                 </div>
-                <button class="btn-download-media">⚡ Download</button>
             `;
 
-            const btnDownload = row.querySelector('.btn-download-media');
-            btnDownload.addEventListener('click', async () => {
-                btnDownload.innerText = 'Sending...';
-                btnDownload.disabled = true;
-
-                const pageUrl = item.pageUrl || (activeTab ? activeTab.url : '');
-                const res = await sendToApp(item.url, item.filename, pageUrl);
-                if (res && res.success) {
-                    btnDownload.innerText = '✓ Sent!';
-                    btnDownload.style.background = '#10b981';
-                } else {
-                    btnDownload.innerText = 'Retry';
-                    btnDownload.disabled = false;
-                }
+            // Toggle collapse/expand on header click
+            const header = card.querySelector('.video-card-header');
+            header.addEventListener('click', () => {
+                card.classList.toggle('expanded');
             });
 
-            mediaList.appendChild(row);
+            // Wire format row clicks
+            card.querySelectorAll('.format-row').forEach((row) => {
+                row.addEventListener('click', async (e) => {
+                    e.stopPropagation();
+                    const quality = row.getAttribute('data-quality');
+                    const ext = row.getAttribute('data-ext');
+                    const btn = row.querySelector('.format-row-btn');
+                    btn.innerText = 'Sending...';
+
+                    let formattedName = `${group.title} [${quality}].${ext}`;
+                    if (ext === 'wav') formattedName = `${group.title} [Lossless].wav`;
+                    else if (ext === 'mp3') formattedName = `${group.title} [320k].mp3`;
+
+                    // Find closest matching stream or fallback to page URL
+                    let targetUrl = group.pageUrl;
+                    const matchedStream = group.streams.find(s => s.qualityLabel === quality || s.ext?.toLowerCase() === ext);
+                    if (matchedStream && matchedStream.url && !matchedStream.url.startsWith('blob:') && !matchedStream.url.startsWith('data:')) {
+                        targetUrl = matchedStream.url;
+                    }
+
+                    const res = await sendToApp(targetUrl, formattedName, group.pageUrl);
+                    if (res && res.success) {
+                        btn.innerText = '✓ Sent!';
+                        btn.style.background = '#10b981';
+                        btn.style.color = '#fff';
+                        setTimeout(() => {
+                            btn.innerText = 'Download';
+                            btn.style.background = '';
+                            btn.style.color = '';
+                        }, 2500);
+                    } else {
+                        btn.innerText = 'Retry';
+                    }
+                });
+            });
+
+            mediaList.appendChild(card);
         });
     }
 

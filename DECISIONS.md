@@ -100,3 +100,21 @@
      - In `sendDownloadToApp`, allow incoming requests with genuine file extensions (`.mkv`, `.mp4`, etc.) to update and override generic `.bin` requests rather than debouncing them.
   2. In `DownloadTask.cpp`: Add `Content-Disposition` header parsing in probe headers and dynamically update fallback filenames.
   3. In `DownloadConfirmationDialog.mm`: Dynamically observe task record filename updates via `pollTaskStatus` and update UI and destination folder.
+
+### ADR-012: Strict Extension-First Categorization, Start Button Activation & Unified Video Format Selector
+- **Date**: 2026-10-24
+- **Status**: Accepted
+- **Context**:
+  1. A file named `Topaz AI Video.zip` was misrouted into `~/Downloads/UDM Downloads/Video` instead of `Compressed` because keyword search `s.find("video")` took precedence over file extension checks.
+  2. Downloading started immediately upon interception before the user clicked "Start Download", causing network and disk write contention and intermittent UI freezing.
+  3. The browser extension popup listed multiple separate stream itags for the same video, confusing the user.
+- **Decision**:
+  1. In `Orchestrator::get_category` and `DownloadConfirmationDialog::detectCategoryForFilename`:
+     - Strictly evaluate file extensions first (`.zip`, `.rar`, `.7z` ➔ `Compressed`; `.dmg`, `.pkg`, `.exe` ➔ `Programs`; `.pdf`, `.doc` ➔ `Documents`; `.mp4`, `.mkv` ➔ `Video`; `.mp3`, `.wav` ➔ `Audio`).
+     - Remove substring keywords like `find("video")` from overriding archive extensions.
+  2. In `Orchestrator::prebuffer_download`:
+     - Initialize download tasks in state `"queued"` without calling `task->start()`.
+     - In `commit_download()`: start `task->start()` strictly after the user clicks "Start Download", avoiding UI freezes and file write race conditions. Headless environments auto-commit.
+  3. In `extension/background.js`, `popup.html`, and `popup.js`:
+     - Group detected streams by video/page into a single card per video.
+     - When clicked, expand an accordion format selector offering 8K to 360p, WAV, and MP3 with explicit labels and sizes.

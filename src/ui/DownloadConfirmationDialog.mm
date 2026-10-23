@@ -48,43 +48,63 @@ static inline NSString* toNSString(const std::string& str) {
     std::string uLower = u;
     for (auto& c : uLower) c = std::tolower(c);
 
-    // Video
-    if (s.ends_with(".mp4") || s.ends_with(".mkv") || s.ends_with(".webm") ||
-        s.ends_with(".mov") || s.ends_with(".avi") || s.ends_with(".flv") ||
-        s.ends_with(".wmv") || s.ends_with(".m4v") || s.ends_with(".ts") ||
-        s.ends_with(".3gp") || s.find("video") != std::string::npos ||
-        uLower.find("googlevideo") != std::string::npos || uLower.find("youtube.com") != std::string::npos ||
-        uLower.find("videoplayback") != std::string::npos || uLower.find("mime=video") != std::string::npos ||
-        uLower.find("mime%2fvideo") != std::string::npos) {
-        return @"Video";
+    // Extract file extension strictly
+    std::string ext = "";
+    size_t last_dot = s.rfind('.');
+    if (last_dot != std::string::npos && last_dot + 1 < s.length()) {
+        ext = s.substr(last_dot + 1);
+        size_t q = ext.find_first_of("?# /\\");
+        if (q != std::string::npos) ext = ext.substr(0, q);
     }
 
-    // Audio
-    if (s.ends_with(".mp3") || s.ends_with(".m4a") || s.ends_with(".flac") ||
-        s.ends_with(".wav") || s.ends_with(".aac") || s.ends_with(".ogg") ||
-        s.ends_with(".opus") || s.ends_with(".wma") || s.find("audio") != std::string::npos ||
-        uLower.find("mime=audio") != std::string::npos || uLower.find("mime%2faudio") != std::string::npos) {
-        return @"Audio";
-    }
-
-    // Compressed
-    if (s.ends_with(".zip") || s.ends_with(".rar") || s.ends_with(".7z") ||
-        s.ends_with(".tar") || s.ends_with(".gz") || s.ends_with(".bz2") ||
-        s.ends_with(".xz") || s.ends_with(".iso")) {
+    // 1. Compressed Archives (Strictly by extension - NEVER misroute archives to Video/Audio)
+    if (ext == "zip" || ext == "rar" || ext == "7z" || ext == "tar" || ext == "gz" ||
+        ext == "bz2" || ext == "xz" || ext == "tgz" || ext == "iso" || ext == "zst" ||
+        ext == "cab" || ext == "7zip") {
         return @"Compressed";
     }
 
-    // Documents
-    if (s.ends_with(".pdf") || s.ends_with(".doc") || s.ends_with(".docx") ||
-        s.ends_with(".txt") || s.ends_with(".xlsx") || s.ends_with(".xls") ||
-        s.ends_with(".pptx") || s.ends_with(".epub") || s.ends_with(".rtf")) {
+    // 2. Programs / Installers / Binaries
+    if (ext == "dmg" || ext == "pkg" || ext == "exe" || ext == "app" || ext == "msi" ||
+        ext == "apk" || ext == "deb" || ext == "rpm" || ext == "jar") {
+        return @"Programs";
+    }
+
+    // 3. Documents
+    if (ext == "pdf" || ext == "doc" || ext == "docx" || ext == "txt" || ext == "xlsx" ||
+        ext == "xls" || ext == "pptx" || ext == "ppt" || ext == "csv" || ext == "epub" ||
+        ext == "rtf" || ext == "odt") {
         return @"Documents";
     }
 
-    // Programs
-    if (s.ends_with(".dmg") || s.ends_with(".pkg") || s.ends_with(".exe") ||
-        s.ends_with(".app") || s.ends_with(".msi") || s.ends_with(".apk")) {
+    // 4. Audio
+    if (ext == "mp3" || ext == "m4a" || ext == "flac" || ext == "wav" || ext == "aac" ||
+        ext == "ogg" || ext == "opus" || ext == "wma" || ext == "alac" || ext == "aiff") {
+        return @"Audio";
+    }
+
+    // 5. Video
+    if (ext == "mp4" || ext == "mkv" || ext == "webm" || ext == "mov" || ext == "avi" ||
+        ext == "flv" || ext == "wmv" || ext == "m4v" || ext == "ts" || ext == "3gp" ||
+        ext == "mpg" || ext == "mpeg" || ext == "vob" || ext == "m2ts") {
+        return @"Video";
+    }
+
+    // 6. Generic .bin: installer / program
+    if (ext == "bin") {
         return @"Programs";
+    }
+
+    // 7. Streaming URL fallbacks ONLY when there is no extension
+    if (ext.empty()) {
+        if (uLower.find("googlevideo") != std::string::npos || uLower.find("youtube.com") != std::string::npos ||
+            uLower.find("videoplayback") != std::string::npos || uLower.find("mime=video") != std::string::npos ||
+            uLower.find("mime%2fvideo") != std::string::npos) {
+            return @"Video";
+        }
+        if (uLower.find("mime=audio") != std::string::npos || uLower.find("mime%2faudio") != std::string::npos) {
+            return @"Audio";
+        }
     }
 
     return @"General";
