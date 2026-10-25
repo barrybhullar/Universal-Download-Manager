@@ -369,21 +369,83 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     youtubeStreams.delete(tabId);
 });
 
+// Track session launch time to strictly reject historical/restored downloads on browser restart
+const sessionStartTime = Date.now();
+
 // Set of downloads cancelled by UDM to prevent duplicate browser save prompts
+// Persisted across extension worker restarts in chrome.storage.local
 const cancelledDownloadIds = new Set();
+try {
+    chrome.storage.local.get(['udm_cancelled_ids'], (res) => {
+        if (res && Array.isArray(res.udm_cancelled_ids)) {
+            for (const id of res.udm_cancelled_ids) {
+                cancelledDownloadIds.add(id);
+            }
+        }
+    });
+} catch (_) {}
+
+function recordCancelledDownloadId(id) {
+    if (id === null || id === undefined) return;
+    cancelledDownloadIds.add(id);
+    try {
+        const arr = Array.from(cancelledDownloadIds).slice(-1000);
+        chrome.storage.local.set({ udm_cancelled_ids: arr });
+    } catch (_) {}
+}
+
 const activeUdmUrls = new Map();
 
 const DEFAULT_CAPTURE_EXTS = 'EXE ZIP RAR 7Z DMG ISO TAR GZ PKG BIN APK MSI PDF DOC DOCX XLS XLSX PPT PPTX TORRENT MKV MP4 AVI MOV WEBM FLV M4V MP3 FLAC WAV AAC OGG M4A';
 
 // Helper to determine if a downloadItem matches UDM capture criteria
 function shouldCaptureDownload(downloadItem, autoCapture, captureFileTypes) {
-    const url = downloadItem.finalUrl || downloadItem.url || '';
-    if (!url || url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('chrome-extension:')) {
+    if (!downloadItem) return false;
+
+    // 1. Strictly ignore completed, interrupted, or errored items
+    if (downloadItem.state && downloadItem.state !== 'in_progress') {
+        return false;
+    }
+    if (downloadItem.error) {
+        return false;
+    }
+    if (downloadItem.endTime) {
         return false;
     }
 
-    // Check if this URL was recently sent to UDM
+    // 2. Prevent historical / restored downloads upon browser restart
     const now = Date.now();
+    if (downloadItem.startTime) {
+        const itemStartTime = new Date(downloadItem.startTime).getTime();
+        // If download was started before the current browser/extension session started
+        if (itemStartTime < (sessionStartTime - 3000)) {
+            console.log('[UDM] Ignored restored historical download item from previous browser session:', downloadItem.id, downloadItem.filename, downloadItem.startTime);
+            return false;
+        }
+        // If download item is older than 15 seconds
+        if (now - itemStartTime > 15000) {
+            console.log('[UDM] Ignored stale download item (>15s):', downloadItem.id, downloadItem.filename);
+            return false;
+        }
+    }
+
+    // 3. Ignore non-HTTP/HTTPS URLs
+    const url = downloadItem.finalUrl || downloadItem.url || '';
+    if (!url || url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('chrome-extension:') || url.startsWith('chrome:') || url.startsWith('edge:')) {
+        return false;
+    }
+
+    // 4. Ignore downloads initiated by UDM extension itself (prevent self-interception loop)
+    if (downloadItem.byExtensionId && downloadItem.byExtensionId === chrome.runtime.id) {
+        return false;
+    }
+
+    // 5. Already known cancelled or processed download
+    if (cancelledDownloadIds.has(downloadItem.id)) {
+        return false;
+    }
+
+    // Check if this URL was recently sent to UDM within last 15s
     for (const [u, ts] of activeUdmUrls.entries()) {
         if (now - ts > 15000) activeUdmUrls.delete(u);
         else if (u === url || url.startsWith(u) || u.startsWith(url)) {
@@ -403,7 +465,35 @@ function shouldCaptureDownload(downloadItem, autoCapture, captureFileTypes) {
 if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
     chrome.downloads.onDeterminingFilename.addListener((downloadItem, suggest) => {
         const url = downloadItem.finalUrl || downloadItem.url || '';
-        if (!url || url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('chrome-extension:')) {
+        if (!url || url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('chrome-extension:') || url.startsWith('chrome:')) {
+            suggest();
+            return false;
+        }
+
+        // If this item was already handled or cancelled by UDM, suppress immediately
+        if (cancelledDownloadIds.has(downloadItem.id)) {
+            try {
+                chrome.downloads.cancel(downloadItem.id, () => {
+                    chrome.downloads.erase({ id: downloadItem.id }, () => {});
+                });
+            } catch (_) {}
+            try { suggest(); } catch (_) {}
+            return false;
+        }
+
+        // Fast rejection for historical restored downloads or non-in-progress downloads
+        if (downloadItem.startTime) {
+            const itemStartTime = new Date(downloadItem.startTime).getTime();
+            if (itemStartTime < (sessionStartTime - 3000) || (Date.now() - itemStartTime > 15000)) {
+                suggest();
+                return false;
+            }
+        }
+        if (downloadItem.state && downloadItem.state !== 'in_progress') {
+            suggest();
+            return false;
+        }
+        if (downloadItem.error) {
             suggest();
             return false;
         }
@@ -422,7 +512,7 @@ if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
                     return;
                 }
 
-                cancelledDownloadIds.add(downloadItem.id);
+                recordCancelledDownloadId(downloadItem.id);
 
                 // 1. Cancel the browser download immediately
                 try {
@@ -472,6 +562,17 @@ chrome.downloads.onCreated.addListener(async (downloadItem) => {
         return;
     }
 
+    // Ignore historical / restored items from earlier sessions on browser startup
+    const now = Date.now();
+    if (downloadItem.startTime) {
+        const itemStartTime = new Date(downloadItem.startTime).getTime();
+        if (itemStartTime < (sessionStartTime - 3000) || (now - itemStartTime > 15000)) {
+            return;
+        }
+    }
+    if (downloadItem.state && downloadItem.state !== 'in_progress') return;
+    if (downloadItem.error) return;
+
     // Only if onDeterminingFilename is not supported (e.g. non-Chromium fallback)
     if (!chrome.downloads.onDeterminingFilename) {
         const { autoCapture, capture_file_types } = await chrome.storage.local.get({
@@ -482,7 +583,7 @@ chrome.downloads.onCreated.addListener(async (downloadItem) => {
         const isAppRunning = await checkAppHealth();
         if (!isAppRunning || !shouldCaptureDownload(downloadItem, autoCapture, capture_file_types)) return;
 
-        cancelledDownloadIds.add(downloadItem.id);
+        recordCancelledDownloadId(downloadItem.id);
         try {
             await chrome.downloads.cancel(downloadItem.id);
             await chrome.downloads.erase({ id: downloadItem.id });

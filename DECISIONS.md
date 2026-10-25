@@ -101,20 +101,28 @@
   2. In `DownloadTask.cpp`: Add `Content-Disposition` header parsing in probe headers and dynamically update fallback filenames.
   3. In `DownloadConfirmationDialog.mm`: Dynamically observe task record filename updates via `pollTaskStatus` and update UI and destination folder.
 
-### ADR-012: Strict Extension-First Categorization, Start Button Activation & Unified Video Format Selector
-- **Date**: 2026-10-24
-- **Status**: Accepted
+### ADR-013: Suppression of Restored Historical Downloads & Confirmation Dialog Debouncing
+- **Date**: 2026-10-25
+- **Status**: Accepted & Implemented
 - **Context**:
-  1. A file named `Topaz AI Video.zip` was misrouted into `~/Downloads/UDM Downloads/Video` instead of `Compressed` because keyword search `s.find("video")` took precedence over file extension checks.
-  2. Downloading started immediately upon interception before the user clicked "Start Download", causing network and disk write contention and intermittent UI freezing.
-  3. The browser extension popup listed multiple separate stream itags for the same video, confusing the user.
+  1. When restarting the web browser, users experienced a flood of 10+ tiled "Download File Info" confirmation dialogs for historical downloads that were already completed or deleted in previous sessions (`June 2026 - Sheet3.pdf`, `Bi-Desk-Mac (1).dmg`, `The_Paradise_(2025)...`, `Bi-Desk-Setup.exe`, `download_40806.bin`, etc.).
+  - **Root Cause**:
+    1. Chromium fires `chrome.downloads.onCreated` and/or `chrome.downloads.onDeterminingFilename` during browser startup to restore interrupted, cancelled, or unfinished items from its internal SQLite downloads database.
+    2. In `extension/background.js`, `cancelledDownloadIds` was stored in an ephemeral in-memory `Set()` that reset to empty upon browser restart.
+    3. `shouldCaptureDownload` had zero validation on `downloadItem.startTime`, `downloadItem.state`, or `downloadItem.error`. With `autoCapture: true`, every restored download evaluated to `true`, dispatching `POST /add-download` to UDM in a burst.
+    4. In `MainWindow.mm`, `showConfirmationForDownloadId` allocated a new `DownloadConfirmationDialog` for every request, overwriting `_activeConfirmation` without checking if a dialog was already visible for that download ID or URL, causing 10 separate dialog windows to open across the desktop.
 - **Decision**:
-  1. In `Orchestrator::get_category` and `DownloadConfirmationDialog::detectCategoryForFilename`:
-     - Strictly evaluate file extensions first (`.zip`, `.rar`, `.7z` ➔ `Compressed`; `.dmg`, `.pkg`, `.exe` ➔ `Programs`; `.pdf`, `.doc` ➔ `Documents`; `.mp4`, `.mkv` ➔ `Video`; `.mp3`, `.wav` ➔ `Audio`).
-     - Remove substring keywords like `find("video")` from overriding archive extensions.
-  2. In `Orchestrator::prebuffer_download`:
-     - Initialize download tasks in state `"queued"` without calling `task->start()`.
-     - In `commit_download()`: start `task->start()` strictly after the user clicks "Start Download", avoiding UI freezes and file write race conditions. Headless environments auto-commit.
-  3. In `extension/background.js`, `popup.html`, and `popup.js`:
-     - Group detected streams by video/page into a single card per video.
-     - When clicked, expand an accordion format selector offering 8K to 360p, WAV, and MP3 with explicit labels and sizes.
+  1. In `extension/background.js`:
+     - Record `const sessionStartTime = Date.now();` upon extension/worker initialization.
+     - Persist `cancelledDownloadIds` to `chrome.storage.local` (`udm_cancelled_ids`) so cancelled IDs survive browser restarts.
+     - In `shouldCaptureDownload`:
+       - If `downloadItem.startTime` is older than `sessionStartTime - 3000ms` or older than 15s from current time, immediately reject as a restored/historical download.
+       - Strictly require `state === 'in_progress'` and `!downloadItem.error` and `!downloadItem.endTime`.
+       - Filter out items already present in `cancelledDownloadIds`.
+     - In `onDeterminingFilename` and `onCreated`: immediately suppress restored/cancelled downloads and call `suggest()` without dispatching to UDM.
+  2. In `src/core/Orchestrator.cpp`:
+     - In `prebuffer_download`, query database for existing downloads by URL regardless of on-disk presence; if in status `"downloading"`, `"queued"`, `"connecting"`, or `"paused"`, return existing task ID rather than duplicating.
+  3. In `src/ui/MainWindow.mm`:
+     - Track active dialogs via `NSMutableDictionary<NSString*, DownloadConfirmationDialog*>* _activeConfirmations`.
+     - In `showConfirmationForDownloadId`: if a dialog is already open and visible for that download ID or URL, bring the existing window to the front and make key instead of creating duplicate stacked windows.
+     - Remove dialog from `_activeConfirmations` upon start, save later, cancel, or window close (`windowWillClose:`).

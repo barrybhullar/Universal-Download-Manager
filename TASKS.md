@@ -177,3 +177,28 @@
   * Build DMG (`make dmg`).
   * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
   * Codesign check and user verification.
+
+## Phase 13: Browser Restart Historical Download Suppression & Confirmation Dialog Debouncing
+- [x] In `extension/background.js`:
+  * Add `const sessionStartTime = Date.now();` to record extension launch time.
+  * Persist `cancelledDownloadIds` in `chrome.storage.local` (`udm_cancelled_ids`) across browser restarts.
+  * In `shouldCaptureDownload()`:
+    - Reject historical downloads where `itemStartTime < sessionStartTime - 3000ms` or older than 15s.
+    - Reject non-in-progress downloads (`state !== 'in_progress'`), errored downloads, and finished downloads.
+    - Reject downloads already present in `cancelledDownloadIds`.
+  * In `onDeterminingFilename` and `onCreated`: immediately suppress restored/cancelled downloads and call `suggest()` without dispatching to UDM.
+- [x] In `src/core/Orchestrator.cpp`:
+  * In `prebuffer_download()`: check database for existing download records by URL; if already in database as `"downloading"`, `"queued"`, `"connecting"`, or `"paused"`, return existing task ID instead of creating duplicate task.
+- [x] In `src/ui/DownloadConfirmationDialog.h` & `src/ui/DownloadConfirmationDialog.mm`:
+  * Expose `@property (nonatomic, readonly) std::string downloadId;` and `@property (nonatomic, readonly) std::string url;`.
+  * In `windowWillClose:`: discard task and notify delegate `downloadDidCancelWithId:`.
+- [x] In `src/ui/MainWindow.mm`:
+  * Add `NSMutableDictionary<NSString*, DownloadConfirmationDialog*>* _activeConfirmations;`.
+  * In `showConfirmationForDownloadId`: if a dialog is already open and visible for that download ID or URL, bring the existing window to front and focus instead of creating duplicate stacked windows.
+  * Cleanly remove dialog from `_activeConfirmations` upon start, save later, cancel, or window close.
+- [x] Verification Cascade:
+  * Run test suite (`make test`).
+  * Run clean build (`make clean && make all`).
+  * Build DMG (`make dmg`).
+  * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
+  * Codesign check and user verification.

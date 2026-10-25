@@ -344,16 +344,21 @@ std::string Orchestrator::prebuffer_download(const std::string& url, const std::
                 }
             }
 
-            // 2. Was this URL already downloaded and completed on disk?
+            // 2. Was this URL already in database?
             auto existing = db_->find_download_by_url(url);
-            if (existing && existing->status == "completed") {
-                std::string full_path = existing->destination_dir + "/" + existing->filename;
-                std::error_code ec;
-                if (std::filesystem::exists(full_path, ec)) {
-                    std::cout << "[UDM] URL already completed on disk: " << full_path << " (ID: " << existing->id << ")" << std::endl;
-                    if (duplicate_cb_) {
-                        duplicate_cb_(existing->id, *existing, "already_completed");
+            if (existing) {
+                if (existing->status == "completed") {
+                    std::string full_path = existing->destination_dir + "/" + existing->filename;
+                    std::error_code ec;
+                    if (std::filesystem::exists(full_path, ec)) {
+                        std::cout << "[UDM] URL already completed on disk: " << full_path << " (ID: " << existing->id << ")" << std::endl;
+                        if (duplicate_cb_) {
+                            duplicate_cb_(existing->id, *existing, "already_completed");
+                        }
+                        return existing->id;
                     }
+                } else if (existing->status == "downloading" || existing->status == "queued" || existing->status == "connecting" || existing->status == "paused") {
+                    std::cout << "[UDM] URL already in database with status: " << existing->status << " (ID: " << existing->id << ")" << std::endl;
                     return existing->id;
                 }
             }

@@ -42,6 +42,14 @@ static inline NSString* toNSString(const std::string& str) {
     NSTimer* _pollTimer;
 }
 
+- (std::string)downloadId {
+    return _downloadId;
+}
+
+- (std::string)url {
+    return _url;
+}
+
 - (NSString*)detectCategoryForFilename:(const std::string&)fn url:(const std::string&)u {
     std::string s = fn;
     for (auto& c : s) c = std::tolower(c);
@@ -398,9 +406,13 @@ static inline NSString* toNSString(const std::string& str) {
 - (void)windowWillClose:(NSNotification *)notification {
     (void)notification;
     [self stopTimer];
-    if (_orchestrator && !_downloadId.empty()) {
-        _orchestrator->discard_download(_downloadId);
-        _downloadId.clear();
+    std::string idToDiscard = _downloadId;
+    _downloadId.clear();
+    if (_orchestrator && !idToDiscard.empty()) {
+        _orchestrator->discard_download(idToDiscard);
+    }
+    if (_delegate && [_delegate respondsToSelector:@selector(downloadDidCancelWithId:)]) {
+        [_delegate downloadDidCancelWithId:toNSString(idToDiscard)];
     }
 }
 

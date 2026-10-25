@@ -14,6 +14,8 @@
 @interface DownloadConfirmationDialog : NSWindowController
 
 @property (nonatomic, weak) id<DownloadConfirmationDelegate> delegate;
+@property (nonatomic, readonly) std::string downloadId;
+@property (nonatomic, readonly) std::string url;
 
 - (instancetype)initWithDownloadId:(const std::string&)downloadId
                                url:(const std::string&)url

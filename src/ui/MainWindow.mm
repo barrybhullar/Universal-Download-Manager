@@ -183,6 +183,7 @@
     PopoutDownloader* _activePopout;
     NSMutableDictionary<NSString*, PopoutDownloader*>* _popoutWindows;
     DownloadConfirmationDialog* _activeConfirmation;
+    NSMutableDictionary<NSString*, DownloadConfirmationDialog*>* _activeConfirmations;
     PreferencesWindow* _prefsWindow;
     NSWindow* _schedulerWindow;
     NSWindow* _grabberWindow;
@@ -972,32 +973,73 @@
     std::string s_fn = [filename UTF8String] ? [filename UTF8String] : "";
     std::string s_dir = [destDir UTF8String] ? [destDir UTF8String] : "";
 
-    _activeConfirmation = [[DownloadConfirmationDialog alloc] initWithDownloadId:s_id
-                                                                             url:s_url
-                                                                        filename:s_fn
-                                                                         destDir:s_dir
-                                                                    orchestrator:_orchestrator];
-    _activeConfirmation.delegate = self;
-    [_activeConfirmation showWindow:nil];
-    [_activeConfirmation.window makeKeyAndOrderFront:nil];
-    [_activeConfirmation.window orderFrontRegardless];
+    if (!_activeConfirmations) {
+        _activeConfirmations = [NSMutableDictionary dictionary];
+    }
+
+    // 1. If a dialog is already open for this download ID, bring it to front
+    if (downloadId && downloadId.length > 0) {
+        DownloadConfirmationDialog* existing = _activeConfirmations[downloadId];
+        if (existing && existing.window && existing.window.isVisible) {
+            [existing.window makeKeyAndOrderFront:nil];
+            [existing.window orderFrontRegardless];
+            [NSApp activateIgnoringOtherApps:YES];
+            return;
+        }
+    }
+
+    // 2. If a dialog is already open for this exact URL, bring it to front
+    if (!s_url.empty()) {
+        for (NSString* key in [_activeConfirmations allKeys]) {
+            DownloadConfirmationDialog* dialog = _activeConfirmations[key];
+            if (dialog && dialog.window && dialog.window.isVisible && dialog.url == s_url) {
+                [dialog.window makeKeyAndOrderFront:nil];
+                [dialog.window orderFrontRegardless];
+                [NSApp activateIgnoringOtherApps:YES];
+                return;
+            }
+        }
+    }
+
+    DownloadConfirmationDialog* dialog = [[DownloadConfirmationDialog alloc] initWithDownloadId:s_id
+                                                                                            url:s_url
+                                                                                       filename:s_fn
+                                                                                        destDir:s_dir
+                                                                                   orchestrator:_orchestrator];
+    dialog.delegate = self;
+    if (downloadId && downloadId.length > 0) {
+        _activeConfirmations[downloadId] = dialog;
+    }
+    _activeConfirmation = dialog;
+
+    [dialog showWindow:nil];
+    [dialog.window makeKeyAndOrderFront:nil];
+    [dialog.window orderFrontRegardless];
     [NSApp activateIgnoringOtherApps:YES];
 }
 
 - (void)downloadDidStartWithId:(NSString*)dlId {
     if (dlId && dlId.length > 0) {
+        [_activeConfirmations removeObjectForKey:dlId];
         [self openPopoutForDownloadId:std::string([dlId UTF8String])];
     }
+    _activeConfirmation = nil;
     [self refreshDownloads];
 }
 
 - (void)downloadDidSaveLaterWithId:(NSString*)dlId {
-    (void)dlId;
+    if (dlId && dlId.length > 0) {
+        [_activeConfirmations removeObjectForKey:dlId];
+    }
+    _activeConfirmation = nil;
     [self refreshDownloads];
 }
 
 - (void)downloadDidCancelWithId:(NSString*)dlId {
-    (void)dlId;
+    if (dlId && dlId.length > 0) {
+        [_activeConfirmations removeObjectForKey:dlId];
+    }
+    _activeConfirmation = nil;
     [self refreshDownloads];
 }
 
