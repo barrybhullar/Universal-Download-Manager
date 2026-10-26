@@ -273,17 +273,30 @@ std::string Orchestrator::clean_filename_from_url(const std::string& url) {
         return "Audio_" + ts + ".mp3";
     }
 
+    // 4. Format / Export parameter check (e.g. Google Sheets / Docs export?format=pdf)
+    std::string fmt = extract_query_param(url, "format");
+    if (fmt.empty()) fmt = extract_query_param(url, "export");
+    if (fmt.empty()) fmt = extract_query_param(url, "type");
+    if (!fmt.empty()) {
+        std::string lower_fmt = fmt;
+        for (auto& c : lower_fmt) c = std::tolower(c);
+        if (lower_fmt == "pdf" || lower_fmt == "xlsx" || lower_fmt == "csv" || lower_fmt == "docx" || lower_fmt == "zip" || lower_fmt == "tsv" || lower_fmt == "ods" || lower_fmt == "odt") {
+            return "Document_" + ts + "." + lower_fmt;
+        }
+    }
+
     return "download_" + ts + ".bin";
 }
 
-std::string Orchestrator::add_download(const std::string& url, const std::string& filename, const std::string& dest_dir, int64_t total_size) {
+std::string Orchestrator::add_download(const std::string& url, const std::string& filename, const std::string& dest_dir, int64_t total_size,
+                                       const std::string& cookies, const std::string& user_agent, const std::string& referer) {
     if (url.starts_with("magnet:?")) {
         return add_magnet(url, dest_dir);
     }
     if ((url.ends_with(".torrent") || filename.ends_with(".torrent")) && std::filesystem::exists(url)) {
         return add_torrent_file(url, dest_dir);
     }
-    return prebuffer_download(url, filename, dest_dir, total_size);
+    return prebuffer_download(url, filename, dest_dir, total_size, false, cookies, user_agent, referer);
 }
 
 std::string Orchestrator::add_torrent_file(const std::string& path, const std::string& dest_dir) {
@@ -306,7 +319,8 @@ bool Orchestrator::is_torrent(const std::string& id) const {
     return torrent_engine_ && torrent_engine_->has_torrent(id);
 }
 
-std::string Orchestrator::prebuffer_download(const std::string& url, const std::string& filename, const std::string& dest_dir, int64_t total_size, bool force_new) {
+std::string Orchestrator::prebuffer_download(const std::string& url, const std::string& filename, const std::string& dest_dir, int64_t total_size, bool force_new,
+                                             const std::string& cookies, const std::string& user_agent, const std::string& referer) {
     NewDownloadRequestCallback cb_to_fire;
     std::string rec_id, rec_url, rec_filename, rec_dest_dir;
 
@@ -427,8 +441,9 @@ std::string Orchestrator::prebuffer_download(const std::string& url, const std::
         db_->save_download(record);
 
         // Prepare task; workers will start strictly when user presses "Start Download"
-        auto task = std::make_shared<DownloadTask>(record, db_, adapters_);
+        auto task = std::make_shared<DownloadTask>(record, db_, adapters_, cookies, user_agent, referer);
         tasks_[record.id] = task;
+        task->async_probe();
 
         std::cout << "[UDM] Registered download request: " << record.filename << " (" << total_size << " bytes) -> " << record.destination_dir << std::endl;
 

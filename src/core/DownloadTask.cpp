@@ -113,9 +113,30 @@ static size_t curl_write_callback(void* contents, size_t size, size_t nmemb, voi
     return total_bytes;
 }
 
-DownloadTask::DownloadTask(DownloadRecord record, std::shared_ptr<Database> db, std::vector<NetworkAdapter> adapters)
-    : record_(std::move(record)), db_(std::move(db)), adapters_(std::move(adapters)) {
+DownloadTask::DownloadTask(DownloadRecord record, std::shared_ptr<Database> db, std::vector<NetworkAdapter> adapters,
+                           const std::string& cookies, const std::string& user_agent, const std::string& referer)
+    : record_(std::move(record)), db_(std::move(db)), adapters_(std::move(adapters)),
+      cookies_(cookies), user_agent_(user_agent), referer_(referer) {
     total_downloaded_ = record_.downloaded_size;
+}
+
+DownloadRecord DownloadTask::get_record() const {
+    std::lock_guard<std::mutex> lock(record_mutex_);
+    return record_;
+}
+
+int64_t DownloadTask::get_total_size() const {
+    std::lock_guard<std::mutex> lock(record_mutex_);
+    return record_.total_size;
+}
+
+void DownloadTask::async_probe() {
+    if (is_running_ || is_probing_) return;
+    is_probing_ = true;
+    std::thread([this]() {
+        probe_remote_file();
+        is_probing_ = false;
+    }).detach();
 }
 
 DownloadTask::~DownloadTask() {
@@ -178,6 +199,7 @@ void DownloadTask::cancel() {
 }
 
 void DownloadTask::update_destination(const std::string& filename, const std::string& dir) {
+    std::lock_guard<std::mutex> lock(record_mutex_);
     std::string old_path = record_.destination_dir + "/" + record_.filename;
     std::string new_path = dir + "/" + filename;
     record_.filename = filename;
@@ -316,7 +338,7 @@ bool DownloadTask::is_streaming_url(const std::string& url, const turbobond::App
 }
 
 bool DownloadTask::probe_remote_file() {
-    if (!is_running_ || is_paused_) {
+    if ((!is_running_ && !is_probing_) || is_paused_) {
         return false;
     }
 
@@ -325,12 +347,12 @@ bool DownloadTask::probe_remote_file() {
 
     // If it's a recognized streaming URL and extraction is not set to direct stream, yt-dlp will handle probe
     if (is_streaming_url(record_.source_url, settings) && settings.streaming_method != "direct") {
-        return (record_.total_size > 0);
+        return (get_total_size() > 0);
     }
 
-    bool has_dummy_filename = (record_.filename.rfind("download_", 0) == 0 || record_.filename.ends_with(".bin"));
+    bool has_dummy_filename = (record_.filename.rfind("download_", 0) == 0 || record_.filename.ends_with(".bin") || record_.filename.rfind("Document_", 0) == 0);
     // If total_size was already provided and filename is known, trust it!
-    if (record_.total_size > 0 && !has_dummy_filename) {
+    if (get_total_size() > 0 && !has_dummy_filename) {
         supports_ranges_ = true;
         return true;
     }
@@ -343,7 +365,10 @@ bool DownloadTask::probe_remote_file() {
         try {
             int64_t clen_val = std::stoll(clen_str);
             if (clen_val > 0) {
-                record_.total_size = clen_val;
+                {
+                    std::lock_guard<std::mutex> lock(record_mutex_);
+                    record_.total_size = clen_val;
+                }
                 supports_ranges_ = true;
                 return true;
             }
@@ -351,7 +376,7 @@ bool DownloadTask::probe_remote_file() {
     }
 
     if (is_streaming_url(record_.source_url, settings)) {
-        return (record_.total_size > 0);
+        return (get_total_size() > 0);
     }
 
     CURL* curl = curl_easy_init();
@@ -370,7 +395,13 @@ bool DownloadTask::probe_remote_file() {
 
     ProbeHeaderData probe;
     curl_easy_setopt(curl, CURLOPT_URL, record_.source_url.c_str());
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, BROWSER_USER_AGENT);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, user_agent_.empty() ? BROWSER_USER_AGENT : user_agent_.c_str());
+    if (!cookies_.empty()) {
+        curl_easy_setopt(curl, CURLOPT_COOKIE, cookies_.c_str());
+    }
+    if (!referer_.empty()) {
+        curl_easy_setopt(curl, CURLOPT_REFERER, referer_.c_str());
+    }
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, curl_xferinfo_callback);
     curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &probe_ctx);
@@ -389,8 +420,8 @@ bool DownloadTask::probe_remote_file() {
     }
 
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 3L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 5L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 4L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 8L);
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, probe_header_cb);
     curl_easy_setopt(curl, CURLOPT_HEADERDATA, &probe);
 
@@ -414,27 +445,33 @@ bool DownloadTask::probe_remote_file() {
         curl_slist_free_all(headers);
     }
 
-    if (!is_running_ || is_paused_) {
+    if ((!is_running_ && !is_probing_) || is_paused_) {
         curl_easy_cleanup(curl);
         return false;
     }
 
     if (response_code >= 400 || res != CURLE_OK) {
         probe.total_size = 0;
-        record_.total_size = 0;
+        {
+            std::lock_guard<std::mutex> lock(record_mutex_);
+            record_.total_size = 0;
+        }
         supports_ranges_ = false;
     } else if (response_code == 200 || response_code == 206) {
-        if (probe.total_size > 0) {
-            record_.total_size = probe.total_size;
-        } else {
-            curl_off_t cl = 0;
-            curl_easy_getinfo(curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &cl);
-            if (cl > 0) {
-                record_.total_size = cl;
+        {
+            std::lock_guard<std::mutex> lock(record_mutex_);
+            if (probe.total_size > 0) {
+                record_.total_size = probe.total_size;
+            } else {
+                curl_off_t cl = 0;
+                curl_easy_getinfo(curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &cl);
+                if (cl > 0) {
+                    record_.total_size = cl;
+                }
             }
         }
         supports_ranges_ = (response_code == 206) || probe.supports_ranges;
-    } else if (!is_streaming_server && is_running_ && !is_paused_) {
+    } else if (!is_streaming_server && (is_running_ || is_probing_) && !is_paused_) {
         // Fallback: test with Range: bytes=0-0 GET request if HEAD failed or 405
         curl_easy_setopt(curl, CURLOPT_NOBODY, 0L);
         curl_easy_setopt(curl, CURLOPT_RANGE, "0-0");
@@ -443,6 +480,7 @@ bool DownloadTask::probe_remote_file() {
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
         if (res == CURLE_OK && (response_code == 206 || response_code == 200)) {
             supports_ranges_ = (response_code == 206);
+            std::lock_guard<std::mutex> lock(record_mutex_);
             if (probe.total_size > 0) {
                 record_.total_size = probe.total_size;
             } else if (response_code == 200) {
@@ -456,7 +494,7 @@ bool DownloadTask::probe_remote_file() {
     // Check if server provided real filename via Content-Disposition header
     if (!probe.content_disposition_filename.empty()) {
         std::string decoded_fn = Orchestrator::url_decode(probe.content_disposition_filename);
-        bool has_dummy = (record_.filename.rfind("download_", 0) == 0 || record_.filename.ends_with(".bin"));
+        bool has_dummy = (record_.filename.rfind("download_", 0) == 0 || record_.filename.ends_with(".bin") || record_.filename.rfind("Document_", 0) == 0);
         if (!decoded_fn.empty() && (has_dummy || record_.filename.find('.') == std::string::npos)) {
             std::string new_dir = record_.destination_dir;
             if (db_) {
@@ -466,14 +504,18 @@ bool DownloadTask::probe_remote_file() {
             }
             update_destination(decoded_fn, new_dir);
             if (db_) {
+                std::lock_guard<std::mutex> lock(record_mutex_);
                 db_->save_download(record_);
             }
-            std::cout << "[UDM] Discovered real filename from Content-Disposition: " << decoded_fn << std::endl;
+            std::cout << "[UDM] Discovered real filename from Content-Disposition: " << decoded_fn << " (" << get_total_size() << " bytes)" << std::endl;
         }
+    } else if (db_ && get_total_size() > 0) {
+        std::lock_guard<std::mutex> lock(record_mutex_);
+        db_->save_download(record_);
     }
 
     curl_easy_cleanup(curl);
-    return (record_.total_size > 0);
+    return (get_total_size() > 0);
 }
 
 void DownloadTask::run() {
@@ -1450,6 +1492,13 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 4L);       // 4 seconds
 
     curl_easy_setopt(curl, CURLOPT_URL, record_.source_url.c_str());
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, user_agent_.empty() ? BROWSER_USER_AGENT : user_agent_.c_str());
+    if (!cookies_.empty()) {
+        curl_easy_setopt(curl, CURLOPT_COOKIE, cookies_.c_str());
+    }
+    if (!referer_.empty()) {
+        curl_easy_setopt(curl, CURLOPT_REFERER, referer_.c_str());
+    }
     struct curl_slist* http_headers = nullptr;
     if (record_.source_url.find("googlevideo") != std::string::npos || record_.source_url.find("youtube") != std::string::npos || record_.source_url.find("videoplayback") != std::string::npos) {
         curl_easy_setopt(curl, CURLOPT_REFERER, "https://www.youtube.com/");

@@ -202,3 +202,27 @@
   * Build DMG (`make dmg`).
   * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
   * Codesign check and user verification.
+
+## Phase 14: Authenticated Web Document Filename Resolution (Google Sheets/Docs, Cookies & Async Probing)
+- [x] In `extension/manifest.json`:
+  * Add `"cookies"` permission.
+- [x] In `extension/background.js`:
+  * In `webRequest.onHeadersReceived`: implement `parseContentDispositionFilename()` and track `capturedHeaderMap` for all HTTP responses (PDF, docs, archives).
+  * In `onDeterminingFilename`: extract `downloadItem.filename` before cancellation, fall back to `capturedHeaderMap` or query format (`format=pdf`) + tab title.
+  * Retrieve session cookies via `chrome.cookies.getAll({ url })` and forward `cookies`, `userAgent`, `referer` to UDM.
+- [x] In `src/net/ExtensionBridge.cpp`:
+  * Parse `cookies`, `userAgent`, and `referer` from `/add-download` payload and forward to orchestrator.
+- [x] In `src/core/Orchestrator.cpp`:
+  * In `clean_filename_from_url()`: extract `format=`, `export=`, and `type=` query params, returning `Document_<ts>.<ext>` categorized into `Documents`.
+  * Pass `cookies`, `user_agent`, `referer` to `DownloadTask`.
+- [x] In `src/core/DownloadTask.hpp` & `src/core/DownloadTask.cpp`:
+  * Store and apply `cookies_`, `user_agent_`, `referer_` to `curl` handles for authenticated downloads.
+  * Add `async_probe()` to run a non-destructive background header probe immediately upon prebuffering, populating exact file size and `Content-Disposition` filename while the confirmation dialog is open.
+- [x] In `src/ui/DownloadConfirmationDialog.mm`:
+  * Allow `pollTaskStatus()` to reactively update filename, category, and size when background probe finishes.
+- [x] Verification Cascade:
+  * Run test suite (`make test`).
+  * Run clean build (`make clean && make all`).
+  * Build DMG (`make dmg`).
+  * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
+  * Codesign check and user verification.

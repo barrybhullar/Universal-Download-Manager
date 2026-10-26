@@ -1,20 +1,23 @@
 # System Memory & Active State
 
 ## Current Focus
-Phase 13 Completed:
-1. Browser Restart Historical Download Suppression:
-   - Added `const sessionStartTime = Date.now();` in `extension/background.js`.
-   - Persisted `cancelledDownloadIds` in `chrome.storage.local` across browser and extension restarts.
-   - Filtered out historical / restored downloads (`itemStartTime < sessionStartTime - 3000ms` or older than 15s), non-in-progress downloads (`state !== 'in_progress'`), and errored/cancelled downloads in `shouldCaptureDownload`, `onDeterminingFilename`, and `onCreated`.
-2. Confirmation Dialog Debouncing & Deduplication:
-   - In `MainWindow.mm`, tracked dialogs via `_activeConfirmations` dictionary.
-   - If a dialog is already visible for a download ID or URL, brought the existing window to front instead of tiling duplicate stacked windows.
-   - In `Orchestrator.cpp`, checked database records for existing tasks by URL regardless of on-disk presence to avoid spurious re-creation.
-3. Strict Invariant: Download speed engine preserved untouched.
+Phase 14 Completed:
+1. Authenticated Web Document Filename Resolution (Google Sheets/Docs, Cookies & Async Probing):
+   - Added `"cookies"` permission to `extension/manifest.json`.
+   - In `extension/background.js`:
+     - Added `parseContentDispositionFilename()` with RFC 5987 / RFC 6266 encoding support.
+     - Captured `Content-Disposition`, `Content-Type`, and `Content-Length` for all HTTP response types in `capturedHeaderMap`.
+     - In `onDeterminingFilename`: extracted `downloadItem.filename`, checked `capturedHeaderMap`, and extracted `format=` query param with tab title fallback.
+     - Queried session cookies via `chrome.cookies.getAll({ url })` and forwarded `cookies`, `userAgent`, and `referer` to UDM via `/add-download`.
+   - In `ExtensionBridge.cpp`: parsed `cookies`, `userAgent`, `referer` and forwarded them to orchestrator.
+   - In `Orchestrator.cpp`: extracted format/export/type from URLs, generating `Document_<ts>.<ext>` into `Documents` folder instead of `.bin` in `Programs`. Forwarded cookies, user_agent, referer to `DownloadTask`.
+   - In `DownloadTask.hpp` & `DownloadTask.cpp`: stored cookies, user_agent, referer; added `async_probe()` that runs immediately on task prebuffering with session cookies, populating exact file size and `Content-Disposition` filename before the user starts the download; applied cookies and headers to segment downloads.
+   - In `DownloadConfirmationDialog.mm`: dynamically updated filename, category, destination folder, and exact file size in real-time when `async_probe` completes.
+2. Invariant: Preserved `DownloadTask.cpp` throughput bonding and worker connection pooling intact.
 
 ## Current Milestones
-- [x] Phase 1-13 complete.
-- [x] Test suite 100% passed (`make test`).
-- [x] Clean build & DMG rebuilt (`make dmg`).
-- [x] Application reinstalled to `/Applications/Universal Download Manager.app` (`make install`).
-- [x] Codesign verified (`codesign --verify --deep --strict "/Applications/Universal Download Manager.app"`).
+- [x] Phase 1-14 complete.
+- [x] Test suite verification (`make test`).
+- [x] Clean build & DMG rebuild (`make dmg`).
+- [x] Application reinstall to `/Applications/Universal Download Manager.app` (`make install`).
+- [x] Codesign verification (`codesign --verify --deep --strict "/Applications/Universal Download Manager.app"`).

@@ -126,3 +126,27 @@
      - Track active dialogs via `NSMutableDictionary<NSString*, DownloadConfirmationDialog*>* _activeConfirmations`.
      - In `showConfirmationForDownloadId`: if a dialog is already open and visible for that download ID or URL, bring the existing window to the front and make key instead of creating duplicate stacked windows.
      - Remove dialog from `_activeConfirmations` upon start, save later, cancel, or window close (`windowWillClose:`).
+
+### ADR-014: Authenticated Web Document Filename Resolution (Google Sheets/Docs, Cookies & Real-time Async Probing)
+- **Date**: 2026-10-26
+- **Status**: Accepted & Implemented
+- **Context**:
+  - When downloading/exporting a document from Google Sheets or Google Docs (`/export?format=pdf`), Free Download Manager correctly detected `Total Payment #2 - Copy of Summery.pdf`, whereas UDM showed `download_617199.bin` in category `Programs` with file size `Estimating size...`.
+  - **Root Cause**:
+    1. Google Sheets and Google Docs downloads require active browser session cookies. Without cookies, probing the export URL redirects to Google Accounts login HTML (`302 Found`), causing file size probe to fail.
+    2. In `extension/background.js`, `chrome.webRequest.onHeadersReceived` only inspected video/audio mime types and completely ignored document headers (`Content-Disposition: attachment; filename="Total Payment #2 - Copy of Summery.pdf"`).
+    3. In `onDeterminingFilename`, `downloadItem.filename` was extracted after `cancel()`, which in Chromium can clear the suggested filename, and did not forward browser session cookies to UDM.
+    4. In `src/core/Orchestrator.cpp::clean_filename_from_url()`, query strings like `format=pdf` or `export=pdf` were ignored, causing URLs with `/export?format=pdf` to default to `download_<ts>.bin` in `Programs`.
+    5. In `DownloadTask`, `probe_remote_file()` was only called inside `run()` after the user clicked "Start Download", leaving the confirmation dialog stuck on `Estimating size...`.
+- **Decision**:
+  1. In `extension/manifest.json`: Add `"cookies"` permission.
+  2. In `extension/background.js`:
+     - In `webRequest.onHeadersReceived`: parse `Content-Disposition` (RFC 5987 / RFC 6266 `filename*=` and `filename=`), `Content-Type`, and `Content-Length` for all requests and store in `capturedHeaderMap`.
+     - In `onDeterminingFilename`: extract filename before cancellation, fall back to `capturedHeaderMap` or query format (`format=pdf`) + tab title, extract session cookies via `chrome.cookies.getAll({ url })`, and forward `cookies`, `userAgent`, and `referer` to UDM.
+  3. In `src/net/ExtensionBridge.cpp`: parse `cookies`, `userAgent`, and `referer` from `/add-download` payload.
+  4. In `src/core/Orchestrator.cpp`:
+     - In `clean_filename_from_url()`: extract `format=`, `export=`, and `type=` query params, recognizing `pdf`, `xlsx`, `docx`, `csv`, `zip`, etc., returning `Document_<ts>.<ext>` categorized into `Documents`.
+  5. In `src/core/DownloadTask`:
+     - Store and inject `cookies_`, `user_agent_`, and `referer_` into `curl` handles for authenticated downloads.
+     - Add `async_probe()` to run a non-destructive background header probe immediately upon prebuffering, populating exact file size and `Content-Disposition` filename while the confirmation dialog is open.
+  6. In `src/ui/DownloadConfirmationDialog.mm`: dynamically update filename, category, destination folder, and file size in `pollTaskStatus()`.

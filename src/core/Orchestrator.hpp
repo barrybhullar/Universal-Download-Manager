@@ -30,12 +30,14 @@ public:
     ~Orchestrator();
 
     bool init();
-    std::string add_download(const std::string& url, const std::string& filename = "", const std::string& dest_dir = "", int64_t total_size = 0);
+    std::string add_download(const std::string& url, const std::string& filename = "", const std::string& dest_dir = "", int64_t total_size = 0,
+                             const std::string& cookies = "", const std::string& user_agent = "", const std::string& referer = "");
     std::string add_torrent_file(const std::string& path, const std::string& dest_dir = "");
     std::string add_magnet(const std::string& magnet_uri, const std::string& dest_dir = "");
     bool is_torrent(const std::string& id) const;
     std::shared_ptr<TorrentEngine> get_torrent_engine() { return torrent_engine_; }
-    std::string prebuffer_download(const std::string& url, const std::string& filename = "", const std::string& dest_dir = "", int64_t total_size = 0, bool force_new = false);
+    std::string prebuffer_download(const std::string& url, const std::string& filename = "", const std::string& dest_dir = "", int64_t total_size = 0, bool force_new = false,
+                                   const std::string& cookies = "", const std::string& user_agent = "", const std::string& referer = "");
     void commit_download(const std::string& id, const std::string& filename = "", const std::string& dest_dir = "");
     void download_later(const std::string& id, const std::string& filename = "", const std::string& dest_dir = "");
     void discard_download(const std::string& id);

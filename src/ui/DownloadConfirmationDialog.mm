@@ -340,7 +340,7 @@ static inline NSString* toNSString(const std::string& str) {
     // Reactively update filename if task discovered true filename (via Content-Disposition or extension sync)
     auto rec = task->get_record();
     if (!rec.filename.empty() && rec.filename != _filename) {
-        bool currentIsDummy = (_filename.rfind("download_", 0) == 0 || _filename.ends_with(".bin") || _filename.find('.') == std::string::npos);
+        bool currentIsDummy = (_filename.rfind("download_", 0) == 0 || _filename.ends_with(".bin") || _filename.rfind("Document_", 0) == 0 || _filename.find('.') == std::string::npos);
         if (currentIsDummy && !rec.filename.ends_with(".bin") && rec.filename.find('.') != std::string::npos) {
             _filename = rec.filename;
             _filenameField.stringValue = toNSString(_filename);

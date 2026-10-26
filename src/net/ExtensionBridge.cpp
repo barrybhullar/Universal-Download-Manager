@@ -270,8 +270,13 @@ void ExtensionBridge::handle_client(int client_fd) {
         int64_t size_bytes = extract_json_num(body, "sizeBytes");
         if (size_bytes <= 0) size_bytes = extract_json_num(body, "total_size");
 
+        std::string cookies = extract_json_val(body, "cookies");
+        std::string user_agent = extract_json_val(body, "userAgent");
+        std::string referer = extract_json_val(body, "referer");
+        if (referer.empty()) referer = page_url;
+
         if (!url.empty()) {
-            std::string new_id = orchestrator_->add_download(url, filename, "", size_bytes);
+            std::string new_id = orchestrator_->add_download(url, filename, "", size_bytes, cookies, user_agent, referer);
             response_body = "{\"success\":true,\"id\":\"" + new_id + "\"}";
         } else {
             status_line = "HTTP/1.1 400 Bad Request";

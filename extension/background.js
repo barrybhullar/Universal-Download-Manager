@@ -227,7 +227,42 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     }
 });
 
-// 2. Network-level Media Sniffer (IDM-style stream detection)
+// 2. Network-level Sniffer & Header Parser (IDM-style stream detection & Content-Disposition tracking)
+const capturedHeaderMap = new Map();
+
+function parseContentDispositionFilename(headerVal) {
+    if (!headerVal || typeof headerVal !== 'string') return '';
+    // 1. RFC 5987 / RFC 6266 filename*=UTF-8''...
+    const starMatch = headerVal.match(/filename\*=(?:UTF-8|utf-8)''([^;\r\n]+)/i);
+    if (starMatch && starMatch[1]) {
+        try {
+            return decodeURIComponent(starMatch[1].trim().replace(/^["']|["']$/g, ''));
+        } catch (_) {
+            return starMatch[1].trim().replace(/^["']|["']$/g, '');
+        }
+    }
+    // 2. filename="quoted name"
+    const quoteMatch = headerVal.match(/filename="([^"]+)"/i);
+    if (quoteMatch && quoteMatch[1]) {
+        try {
+            return decodeURIComponent(quoteMatch[1].trim());
+        } catch (_) {
+            return quoteMatch[1].trim();
+        }
+    }
+    // 3. filename=unquoted
+    const bareMatch = headerVal.match(/filename=([^;\r\n]+)/i);
+    if (bareMatch && bareMatch[1]) {
+        let fn = bareMatch[1].trim().replace(/^["']|["']$/g, '');
+        try {
+            return decodeURIComponent(fn);
+        } catch (_) {
+            return fn;
+        }
+    }
+    return '';
+}
+
 chrome.webRequest.onHeadersReceived.addListener(
     (details) => {
         if (details.tabId <= 0) return;
@@ -237,17 +272,36 @@ chrome.webRequest.onHeadersReceived.addListener(
         let isMedia = isMediaUrl(url);
         let contentType = '';
         let contentLength = 0;
+        let dispositionFilename = '';
 
         if (details.responseHeaders) {
             for (const h of details.responseHeaders) {
                 const name = h.name.toLowerCase();
-                if (name === 'content-type') {
+                if (name === 'content-disposition') {
+                    dispositionFilename = parseContentDispositionFilename(h.value);
+                } else if (name === 'content-type') {
                     contentType = h.value ? h.value.toLowerCase() : '';
                     if (contentType.startsWith('video/') || contentType.startsWith('audio/') || contentType.includes('mpegurl')) {
                         isMedia = true;
                     }
                 } else if (name === 'content-length') {
                     contentLength = parseInt(h.value, 10) || 0;
+                }
+            }
+        }
+
+        // Cache server-resolved headers for any potential download (e.g. PDF, Office docs, archives)
+        if (dispositionFilename || contentType.includes('pdf') || contentType.includes('application/')) {
+            capturedHeaderMap.set(url, {
+                filename: dispositionFilename,
+                contentType: contentType,
+                contentLength: contentLength,
+                timestamp: Date.now()
+            });
+            if (capturedHeaderMap.size > 200) {
+                const now = Date.now();
+                for (const [k, v] of capturedHeaderMap.entries()) {
+                    if (now - v.timestamp > 60000) capturedHeaderMap.delete(k);
                 }
             }
         }
@@ -512,25 +566,7 @@ if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
                     return;
                 }
 
-                recordCancelledDownloadId(downloadItem.id);
-
-                // 1. Cancel the browser download immediately
-                try {
-                    chrome.downloads.cancel(downloadItem.id, () => {
-                        chrome.downloads.erase({ id: downloadItem.id }, () => {
-                            if (chrome.runtime.lastError) {}
-                        });
-                    });
-                } catch (_) {}
-
-                // 2. CRITICAL: Always call suggest() with the item's filename
-                // This satisfies Chrome's filename determination state machine,
-                // finalizing the cancelled state and suppressing the native "This page wants to save" prompt!
-                try {
-                    suggest({ filename: downloadItem.filename || 'download' });
-                } catch (_) {}
-
-                // 3. Extract the server-resolved filename (Content-Disposition parsed by Chrome)
+                // 1. Extract the server-resolved filename (Content-Disposition parsed by Chrome) BEFORE cancelling
                 let origFn = downloadItem.filename || '';
                 if (origFn.includes('/') || origFn.includes('\\')) {
                     origFn = origFn.split(/[/\\]/).pop();
@@ -539,8 +575,59 @@ if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
                     origFn = decodeURIComponent(origFn);
                 } catch (_) {}
 
-                const sizeBytes = downloadItem.fileSize || downloadItem.totalBytes || downloadItem.sizeBytes || 0;
-                await sendDownloadToApp(url, origFn, sizeBytes, url.split('?')[0]);
+                // 2. Check captured headers if downloadItem.filename was empty or generic
+                const cached = capturedHeaderMap.get(url) || capturedHeaderMap.get(downloadItem.finalUrl);
+                if ((!origFn || origFn === 'download' || origFn.endsWith('.bin') || !origFn.includes('.')) && cached && cached.filename) {
+                    origFn = cached.filename;
+                }
+
+                // 3. Fallback: Check format / export parameter in URL (e.g. Google Sheets / Docs export?format=pdf)
+                if (!origFn || origFn === 'download' || origFn.endsWith('.bin') || !origFn.includes('.')) {
+                    try {
+                        const parsedUrl = new URL(url);
+                        const fmt = parsedUrl.searchParams.get('format') || parsedUrl.searchParams.get('export') || parsedUrl.searchParams.get('type');
+                        if (fmt && ['pdf', 'csv', 'xlsx', 'docx', 'zip', 'tsv', 'ods', 'odt'].includes(fmt.toLowerCase())) {
+                            let docName = '';
+                            try {
+                                const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+                                if (tabs && tabs[0] && tabs[0].title) {
+                                    docName = cleanMediaTitle(tabs[0].title, '');
+                                }
+                            } catch (_) {}
+                            if (!docName) docName = 'Document';
+                            origFn = `${docName}.${fmt.toLowerCase()}`;
+                        }
+                    } catch (_) {}
+                }
+
+                recordCancelledDownloadId(downloadItem.id);
+
+                // Cancel the browser download immediately
+                try {
+                    chrome.downloads.cancel(downloadItem.id, () => {
+                        chrome.downloads.erase({ id: downloadItem.id }, () => {
+                            if (chrome.runtime.lastError) {}
+                        });
+                    });
+                } catch (_) {}
+
+                // Always call suggest() with the best filename
+                try {
+                    suggest({ filename: origFn || downloadItem.filename || 'download' });
+                } catch (_) {}
+
+                const sizeBytes = downloadItem.fileSize || downloadItem.totalBytes || downloadItem.sizeBytes || (cached ? cached.contentLength : 0);
+
+                // Fetch browser cookies for authenticated downloads (Google Sheets, Drive, Dropbox, etc.)
+                let cookies = '';
+                try {
+                    const cookieList = await chrome.cookies.getAll({ url });
+                    if (cookieList && cookieList.length > 0) {
+                        cookies = cookieList.map(c => `${c.name}=${c.value}`).join('; ');
+                    }
+                } catch (_) {}
+
+                await sendDownloadToApp(url, origFn, sizeBytes, downloadItem.referrer || url.split('?')[0], cookies, navigator.userAgent, downloadItem.referrer || '');
             } catch (err) {
                 console.warn('[UDM] Error during onDeterminingFilename:', err);
                 try { suggest(); } catch (_) {}
@@ -597,8 +684,23 @@ chrome.downloads.onCreated.addListener(async (downloadItem) => {
         try {
             origFn = decodeURIComponent(origFn);
         } catch (_) {}
-        const sizeBytes = downloadItem.fileSize || downloadItem.totalBytes || downloadItem.sizeBytes || 0;
-        await sendDownloadToApp(url, origFn, sizeBytes, url.split('?')[0]);
+
+        const cached = capturedHeaderMap.get(url) || capturedHeaderMap.get(downloadItem.finalUrl);
+        if ((!origFn || origFn === 'download' || origFn.endsWith('.bin') || !origFn.includes('.')) && cached && cached.filename) {
+            origFn = cached.filename;
+        }
+
+        const sizeBytes = downloadItem.fileSize || downloadItem.totalBytes || downloadItem.sizeBytes || (cached ? cached.contentLength : 0);
+
+        let cookies = '';
+        try {
+            const cookieList = await chrome.cookies.getAll({ url });
+            if (cookieList && cookieList.length > 0) {
+                cookies = cookieList.map(c => `${c.name}=${c.value}`).join('; ');
+            }
+        } catch (_) {}
+
+        await sendDownloadToApp(url, origFn, sizeBytes, downloadItem.referrer || url.split('?')[0], cookies, navigator.userAgent, downloadItem.referrer || '');
     }
 });
 
@@ -606,13 +708,25 @@ chrome.downloads.onCreated.addListener(async (downloadItem) => {
 const recentSentUrls = new Map();
 
 // 5. Send direct download to UDM Desktop Application
-async function sendDownloadToApp(url, filename = '', sizeBytes = 0, pageUrl = '') {
+async function sendDownloadToApp(url, filename = '', sizeBytes = 0, pageUrl = '', cookies = '', userAgent = '', referer = '') {
     if (!url) return { success: false, error: 'Empty URL' };
     try {
         if (filename) filename = decodeURIComponent(filename);
     } catch (_) {}
     const now = Date.now();
     activeUdmUrls.set(url, now);
+
+    // If cookies were not supplied, attempt to fetch them
+    if (!cookies) {
+        try {
+            const cookieList = await chrome.cookies.getAll({ url });
+            if (cookieList && cookieList.length > 0) {
+                cookies = cookieList.map(c => `${c.name}=${c.value}`).join('; ');
+            }
+        } catch (_) {}
+    }
+    if (!userAgent) userAgent = navigator.userAgent;
+    if (!referer) referer = pageUrl;
 
     const prev = recentSentUrls.get(url);
     const hasMeaningfulFilename = filename && filename.includes('.') && !filename.toLowerCase().endsWith('.bin');
@@ -637,7 +751,10 @@ async function sendDownloadToApp(url, filename = '', sizeBytes = 0, pageUrl = ''
                 filename: filename || '',
                 destination: null,
                 sizeBytes: sizeBytes || 0,
-                pageUrl: pageUrl || ''
+                pageUrl: pageUrl || '',
+                cookies: cookies || '',
+                userAgent: userAgent || '',
+                referer: referer || ''
             })
         });
         const data = await res.json();
