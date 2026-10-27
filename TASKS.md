@@ -226,3 +226,20 @@
   * Build DMG (`make dmg`).
   * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
   * Codesign check and user verification.
+
+## Phase 15: Draggable On-Video Download Widget, Side Positioning & Movable Close Button
+- [x] In `extension/content.js`:
+  * Default position: move from video top (`rect.top + 12`) to the right side (lower-middle at ~55% video height), strictly avoiding video title/header and bottom playback controls.
+  * Wrap widget in `.udm-pill-wrapper` containing drag grip handle, download icon pill (`.udm-icon-pill`), and attached close button (`.udm-pill-close`), ensuring the download button and close button move together as one cohesive unit.
+  * Implement click-and-hold drag-and-drop (`mousedown`, `mousemove`, `mouseup`) with cursor feedback (`grab` / `grabbing`) and viewport clamping.
+  * Differentiate drag vs click: suppress dropdown toggling on drag release, but toggle smoothly on direct click.
+  * Connect close button (`.udm-pill-close`) to dismiss and hide widget for the video session.
+  * Add automatic dropdown overflow detection: expand upwards (`.open-up`) when in lower viewport half, and align left (`.align-left`) when near left boundary.
+  * Persist custom dragged offset/ratio across video transitions and page scrolling.
+  * Maintain 20% idle opacity, transitioning to 100% on hover, drag, and open dropdown.
+- [x] Verification Cascade:
+  * Run test suite (`make test`).
+  * Run clean build (`make clean && make all`).
+  * Build DMG (`make dmg`).
+  * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
+  * Codesign check and user verification.

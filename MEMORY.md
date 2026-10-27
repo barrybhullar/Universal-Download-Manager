@@ -1,22 +1,18 @@
 # System Memory & Active State
 
 ## Current Focus
-Phase 14 Completed:
-1. Authenticated Web Document Filename Resolution (Google Sheets/Docs, Cookies & Async Probing):
-   - Added `"cookies"` permission to `extension/manifest.json`.
-   - In `extension/background.js`:
-     - Added `parseContentDispositionFilename()` with RFC 5987 / RFC 6266 encoding support.
-     - Captured `Content-Disposition`, `Content-Type`, and `Content-Length` for all HTTP response types in `capturedHeaderMap`.
-     - In `onDeterminingFilename`: extracted `downloadItem.filename`, checked `capturedHeaderMap`, and extracted `format=` query param with tab title fallback.
-     - Queried session cookies via `chrome.cookies.getAll({ url })` and forwarded `cookies`, `userAgent`, and `referer` to UDM via `/add-download`.
-   - In `ExtensionBridge.cpp`: parsed `cookies`, `userAgent`, `referer` and forwarded them to orchestrator.
-   - In `Orchestrator.cpp`: extracted format/export/type from URLs, generating `Document_<ts>.<ext>` into `Documents` folder instead of `.bin` in `Programs`. Forwarded cookies, user_agent, referer to `DownloadTask`.
-   - In `DownloadTask.hpp` & `DownloadTask.cpp`: stored cookies, user_agent, referer; added `async_probe()` that runs immediately on task prebuffering with session cookies, populating exact file size and `Content-Disposition` filename before the user starts the download; applied cookies and headers to segment downloads.
-   - In `DownloadConfirmationDialog.mm`: dynamically updated filename, category, destination folder, and exact file size in real-time when `async_probe` completes.
+Phase 15 Completed:
+1. Draggable On-Video Download Widget, Side Positioning & Movable Close Button:
+   - Relocated default anchor from video top (`rect.top + 12`) to the right side (middle-lower side at ~55% height), strictly keeping it clear of video titles, headers, and playback controls.
+   - Restructured the floating pill into a cohesive unit (`.udm-pill-wrapper`) containing a grip handle, the download button (`.udm-icon-pill`), and an attached dismiss close button (`.udm-pill-close`), ensuring both the button and close button move together.
+   - Added smooth click-and-hold drag-and-drop (`mousedown`, `mousemove`, `mouseup`) with threshold detection (> 4px) to suppress click toggle during dragging and retain fast click-to-open responsiveness.
+   - Added automatic overflow protection (`.open-up`, `.align-left`) so dropdown format lists never clip beyond screen boundaries.
+   - Persisted user dragged position across scrolling and video changes.
+   - Preserved 20% idle opacity, transitioning to 100% on hover, drag, and open dropdown.
 2. Invariant: Preserved `DownloadTask.cpp` throughput bonding and worker connection pooling intact.
 
 ## Current Milestones
-- [x] Phase 1-14 complete.
+- [x] Phase 1-15 complete.
 - [x] Test suite verification (`make test`).
 - [x] Clean build & DMG rebuild (`make dmg`).
 - [x] Application reinstall to `/Applications/Universal Download Manager.app` (`make install`).

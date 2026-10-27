@@ -150,3 +150,28 @@
      - Store and inject `cookies_`, `user_agent_`, and `referer_` into `curl` handles for authenticated downloads.
      - Add `async_probe()` to run a non-destructive background header probe immediately upon prebuffering, populating exact file size and `Content-Disposition` filename while the confirmation dialog is open.
   6. In `src/ui/DownloadConfirmationDialog.mm`: dynamically update filename, category, destination folder, and file size in `pollTaskStatus()`.
+
+### ADR-015: Draggable On-Video Download Widget, Side Positioning & Movable Close Button
+- **Date**: 2026-10-27
+- **Status**: Accepted & Implemented
+- **Context**:
+  - The floating video download trigger in `extension/content.js` was statically anchored at `rect.top + 12`, directly obscuring YouTube and web player top headers (video title, channel profile, watch later, share).
+  - Users could not reposition the button by clicking and holding (dragging), and there was no persistent dismiss/close button attached to the floating pill that moved along with it.
+- **Decision**:
+  1. Default Placement on the Side:
+     - Relocate default position to the video's side (lower-middle vertical positioning at `rect.top + (rect.height * 0.55) - 18px`, aligned on the right edge `window.innerWidth - rect.right + 14px`).
+     - Enforce minimum and maximum safe zones (`minSafeTop`: 20% / 65px below top; `maxSafeTop`: 15% / 60px above bottom controls) so it never obscures top titles or bottom playback controls.
+  2. Cohesive Movable Unit with Close Button:
+     - Restructure `.udm-pill-wrapper` to encompass a drag grip handle, the download icon pill (`.udm-icon-pill`), and an attached close button (`.udm-pill-close`).
+     - Clicking the close button dismisses and hides the floating widget for the active video session.
+  3. Interactive Drag & Drop:
+     - Listen for `mousedown`, `mousemove`, `mouseup` on the pill wrapper and menu header.
+     - Move > 4px enters drag mode (`cursor: grabbing`), updating `left`/`top` clamped within the screen viewport.
+     - Suppress click toggle upon drag release to prevent accidental dropdown opening.
+     - Persist the user's custom offset and ratio in `sessionStorage` and `localStorage` so the button remembers its customized location across video changes and scrolling.
+  4. Viewport Overflow Protection:
+     - If the widget is positioned in the lower viewport half (`top > innerHeight - 420`), automatically expand the dropdown menu upwards (`.open-up`).
+     - If positioned near the left edge (`left < 400`), align dropdown to flex-start (`.align-left`).
+  5. Opacity & Invariants:
+     - Preserve 20% idle opacity, smoothly transitioning to 100% on hover, drag, and open dropdown.
+     - Keep download speed core engines untouched.

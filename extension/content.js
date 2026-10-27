@@ -227,8 +227,8 @@
         if (!isAutoCaptureEnabled) return;
         if (!document.body) return;
 
-        // Prevent duplicate buttons for same media element
-        if (mediaEl && mediaEl._udmBarAttached) {
+        // Prevent duplicate buttons for same media element or if dismissed by user
+        if (mediaEl && (mediaEl._udmBarAttached || mediaEl._udmDismissed)) {
             // If we now have updated YouTube formats, refresh the formats menu if present
             if (mediaEl._udmBarElement && latestYouTubeFormats) {
                 refreshDropdownFormats(mediaEl._udmBarElement, mediaEl, mediaItem, isAudio);
@@ -244,17 +244,31 @@
         }
 
         bar.innerHTML = `
-            <div class="udm-icon-pill" title="UDM: Click to view available download resolutions & formats">
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
-                    <circle cx="12" cy="12" r="11" fill="url(#udm_pill_grad)" stroke="rgba(255,255,255,0.3)" stroke-width="1.2"/>
-                    <path d="M12 6v8m0 0l-3.5-3.5M12 14l3.5-3.5M6 17.5h12" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-                    <defs>
-                        <linearGradient id="udm_pill_grad" x1="0%" y1="0%" x2="100%" y2="100%">
-                            <stop offset="0%" stop-color="#0284c7"/>
-                            <stop offset="100%" stop-color="#0369a1"/>
-                        </linearGradient>
-                    </defs>
-                </svg>
+            <div class="udm-pill-wrapper" title="UDM Download (Drag to reposition, click to choose format)">
+                <div class="udm-drag-grip" title="Click & hold to drag">
+                    <svg viewBox="0 0 6 14" width="6" height="14" fill="rgba(255,255,255,0.45)">
+                        <circle cx="1.5" cy="2" r="1.2"/>
+                        <circle cx="4.5" cy="2" r="1.2"/>
+                        <circle cx="1.5" cy="7" r="1.2"/>
+                        <circle cx="4.5" cy="7" r="1.2"/>
+                        <circle cx="1.5" cy="12" r="1.2"/>
+                        <circle cx="4.5" cy="12" r="1.2"/>
+                    </svg>
+                </div>
+                <div class="udm-icon-pill" title="UDM: Click to view available download resolutions & formats">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
+                        <circle cx="12" cy="12" r="11" fill="url(#udm_pill_grad)" stroke="rgba(255,255,255,0.3)" stroke-width="1.2"/>
+                        <path d="M12 6v8m0 0l-3.5-3.5M12 14l3.5-3.5M6 17.5h12" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+                        <defs>
+                            <linearGradient id="udm_pill_grad" x1="0%" y1="0%" x2="100%" y2="100%">
+                                <stop offset="0%" stop-color="#0284c7"/>
+                                <stop offset="100%" stop-color="#0369a1"/>
+                            </linearGradient>
+                        </defs>
+                    </svg>
+                    <span class="udm-pill-badge">UDM</span>
+                </div>
+                <div class="udm-pill-close" title="Hide download button for this video">✕</div>
             </div>
 
             <div class="udm-dropdown-menu">
@@ -288,39 +302,84 @@
             styleTag.innerHTML = `
                 .udm-video-trigger-container {
                     opacity: 0.20 !important;
-                    transition: opacity 0.25s ease, transform 0.2s cubic-bezier(0.16, 1, 0.3, 1) !important;
+                    transition: opacity 0.25s ease !important;
                 }
                 .udm-video-trigger-container:hover,
-                .udm-video-trigger-container.dropdown-open {
+                .udm-video-trigger-container.dropdown-open,
+                .udm-video-trigger-container.udm-dragging {
                     opacity: 1.0 !important;
                 }
-                .udm-icon-pill {
-                    width: 34px;
-                    height: 34px;
-                    border-radius: 9px;
+                .udm-pill-wrapper {
+                    display: inline-flex;
+                    align-items: center;
+                    background: rgba(15, 23, 42, 0.92);
+                    -webkit-backdrop-filter: blur(14px);
+                    backdrop-filter: blur(14px);
+                    border: 1px solid rgba(56, 189, 248, 0.45);
+                    border-radius: 20px;
+                    padding: 3px 6px 3px 6px;
+                    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
+                    cursor: grab;
+                    user-select: none;
+                    gap: 5px;
+                    transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+                }
+                .udm-pill-wrapper:hover {
+                    transform: scale(1.05);
+                    border-color: #38bdf8;
+                    background: rgba(15, 23, 42, 0.98);
+                    box-shadow: 0 6px 20px rgba(2, 132, 199, 0.55);
+                }
+                .udm-pill-wrapper:active,
+                .udm-video-trigger-container.udm-dragging .udm-pill-wrapper {
+                    cursor: grabbing !important;
+                }
+                .udm-drag-grip {
                     display: flex;
                     align-items: center;
                     justify-content: center;
-                    background: rgba(15, 23, 42, 0.88);
-                    -webkit-backdrop-filter: blur(12px);
-                    backdrop-filter: blur(12px);
-                    border: 1px solid rgba(56, 189, 248, 0.45);
-                    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+                    cursor: grab;
+                    padding: 2px 2px 2px 3px;
+                }
+                .udm-drag-grip:active,
+                .udm-video-trigger-container.udm-dragging .udm-drag-grip {
+                    cursor: grabbing !important;
+                }
+                .udm-icon-pill {
+                    display: flex;
+                    align-items: center;
+                    gap: 5px;
                     cursor: pointer;
-                    transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+                    padding: 2px 4px;
+                    border-radius: 12px;
                 }
-                .udm-icon-pill:hover {
-                    transform: scale(1.08);
-                    border-color: #38bdf8;
-                    background: rgba(15, 23, 42, 0.98);
-                    box-shadow: 0 6px 18px rgba(2, 132, 199, 0.55);
+                .udm-pill-badge {
+                    font-size: 10.5px;
+                    font-weight: 700;
+                    color: #38bdf8;
+                    letter-spacing: 0.5px;
+                    text-transform: uppercase;
                 }
-                .udm-icon-pill:active {
-                    transform: scale(0.96);
+                .udm-pill-close {
+                    width: 18px;
+                    height: 18px;
+                    border-radius: 50%;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    font-size: 11px;
+                    font-weight: bold;
+                    color: #94a3b8;
+                    cursor: pointer;
+                    transition: background 0.15s ease, color 0.15s ease;
+                }
+                .udm-pill-close:hover {
+                    background: rgba(239, 68, 68, 0.3);
+                    color: #f87171;
                 }
                 .udm-dropdown-menu {
                     display: none;
-                    margin-top: 4px;
+                    margin-top: 6px;
                     width: 380px;
                     background: #111827;
                     border: 1px solid rgba(56, 189, 248, 0.35);
@@ -338,9 +397,23 @@
                     display: block;
                     animation: udmFadeIn 0.18s ease-out;
                 }
+                .udm-video-trigger-container.open-up .udm-dropdown-menu {
+                    position: absolute;
+                    bottom: calc(100% + 6px);
+                    margin-top: 0;
+                    margin-bottom: 6px;
+                    animation: udmFadeInUp 0.18s ease-out;
+                }
                 @keyframes udmFadeIn {
                     from { opacity: 0; transform: translateY(-6px); }
                     to { opacity: 1; transform: translateY(0); }
+                }
+                @keyframes udmFadeInUp {
+                    from { opacity: 0; transform: translateY(6px); }
+                    to { opacity: 1; transform: translateY(0); }
+                }
+                .udm-video-trigger-container.align-left {
+                    align-items: flex-start;
                 }
                 .udm-menu-header {
                     display: flex;
@@ -348,6 +421,11 @@
                     justify-content: space-between;
                     padding: 4px 12px 8px 12px;
                     border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+                    cursor: grab;
+                }
+                .udm-menu-header:active,
+                .udm-video-trigger-container.udm-dragging .udm-menu-header {
+                    cursor: grabbing !important;
                 }
                 .udm-menu-title {
                     font-weight: 600;
@@ -451,10 +529,10 @@
             document.head.appendChild(styleTag);
         }
 
-        // POSITIONING: Anchor at the top-right corner of the video
+        // POSITIONING: Anchor at the side (middle-lower, never top of the video)
         function updatePosition() {
             if (!bar.isConnected) return;
-            if (!mediaEl || !document.contains(mediaEl)) {
+            if (!mediaEl || !document.contains(mediaEl) || mediaEl._udmDismissed) {
                 bar.remove();
                 return;
             }
@@ -466,27 +544,212 @@
             }
 
             bar.style.display = 'flex';
-            let topPos = rect.top + 12;
-            if (topPos < 10) topPos = 10;
-            const rightPos = Math.max(12, window.innerWidth - rect.right + 12);
+
+            // If user has dragged this button, keep their custom relative offset
+            if (bar._customOffset) {
+                let leftPos = rect.left + bar._customOffset.offsetX;
+                let topPos = rect.top + bar._customOffset.offsetY;
+
+                // Clamp to screen viewport
+                const barWidth = bar.offsetWidth || 120;
+                const barHeight = bar.offsetHeight || 36;
+                leftPos = Math.max(10, Math.min(window.innerWidth - barWidth - 10, leftPos));
+                topPos = Math.max(10, Math.min(window.innerHeight - barHeight - 10, topPos));
+
+                bar.style.left = `${leftPos}px`;
+                bar.style.top = `${topPos}px`;
+                bar.style.right = 'auto';
+                bar.style.bottom = 'auto';
+
+                if (topPos > window.innerHeight - 440) {
+                    bar.classList.add('open-up');
+                } else {
+                    bar.classList.remove('open-up');
+                }
+                if (leftPos < 400) {
+                    bar.classList.add('align-left');
+                } else {
+                    bar.classList.remove('align-left');
+                }
+                return;
+            }
+
+            // Check if there is a saved ratio in session storage
+            let savedRatio = null;
+            try {
+                const raw = sessionStorage.getItem('udm_widget_pos_ratio');
+                if (raw) savedRatio = JSON.parse(raw);
+            } catch (_) {}
+
+            if (savedRatio && typeof savedRatio.xRatio === 'number' && typeof savedRatio.yRatio === 'number') {
+                bar._customOffset = {
+                    offsetX: rect.width * savedRatio.xRatio,
+                    offsetY: rect.height * savedRatio.yRatio
+                };
+                updatePosition();
+                return;
+            }
+
+            // Default: position on the RIGHT SIDE (middle / lower-middle, strictly avoiding the top of the video)
+            // Minimum 20% down or 65px below top to prevent blocking video title / channel bar
+            // Maximum 80% down or 60px above bottom to prevent blocking playback controls
+            const minSafeTop = rect.top + Math.max(65, rect.height * 0.20);
+            const maxSafeTop = rect.bottom - Math.max(60, rect.height * 0.15);
+            let topPos = rect.top + (rect.height * 0.55) - 18;
+            topPos = Math.max(minSafeTop, Math.min(maxSafeTop, topPos));
+
+            const rightPos = Math.max(14, window.innerWidth - rect.right + 14);
 
             bar.style.top = `${topPos}px`;
             bar.style.right = `${rightPos}px`;
+            bar.style.left = 'auto';
+            bar.style.bottom = 'auto';
+
+            if (topPos > window.innerHeight - 440) {
+                bar.classList.add('open-up');
+            } else {
+                bar.classList.remove('open-up');
+            }
         }
 
         window.addEventListener('scroll', updatePosition, { passive: true });
         window.addEventListener('resize', updatePosition, { passive: true });
         setTimeout(updatePosition, 50);
 
-        // Click on icon toggles dropdown; NEVER open on mouse hover!
+        // DRAG AND DROP CAPABILITY
+        let isMouseDown = false;
+        let isDragging = false;
+        let startClientX = 0;
+        let startClientY = 0;
+        let initialLeft = 0;
+        let initialTop = 0;
+        let suppressNextClick = false;
+
+        const pillWrapper = bar.querySelector('.udm-pill-wrapper');
+        const menuHeader = bar.querySelector('.udm-menu-header');
+
+        function onDragStart(e) {
+            // Don't drag if clicking close button
+            if (e.target.closest('.udm-pill-close') || e.target.closest('.udm-menu-close')) {
+                return;
+            }
+            if (e.button !== 0) return; // Left click only
+
+            isMouseDown = true;
+            isDragging = false;
+            startClientX = e.clientX;
+            startClientY = e.clientY;
+
+            const rect = bar.getBoundingClientRect();
+            initialLeft = rect.left;
+            initialTop = rect.top;
+
+            window.addEventListener('mousemove', onDragMove, { passive: false });
+            window.addEventListener('mouseup', onDragEnd, { passive: false });
+        }
+
+        function onDragMove(e) {
+            if (!isMouseDown) return;
+            const dx = e.clientX - startClientX;
+            const dy = e.clientY - startClientY;
+
+            if (!isDragging && Math.hypot(dx, dy) > 4) {
+                isDragging = true;
+                bar.classList.add('udm-dragging');
+                document.body.style.userSelect = 'none';
+            }
+
+            if (isDragging) {
+                e.preventDefault();
+                let newLeft = initialLeft + dx;
+                let newTop = initialTop + dy;
+
+                const barWidth = bar.offsetWidth || 120;
+                const barHeight = bar.offsetHeight || 36;
+
+                newLeft = Math.max(8, Math.min(window.innerWidth - barWidth - 8, newLeft));
+                newTop = Math.max(8, Math.min(window.innerHeight - barHeight - 8, newTop));
+
+                bar.style.left = `${newLeft}px`;
+                bar.style.top = `${newTop}px`;
+                bar.style.right = 'auto';
+                bar.style.bottom = 'auto';
+
+                if (newTop > window.innerHeight - 440) {
+                    bar.classList.add('open-up');
+                } else {
+                    bar.classList.remove('open-up');
+                }
+                if (newLeft < 400) {
+                    bar.classList.add('align-left');
+                } else {
+                    bar.classList.remove('align-left');
+                }
+            }
+        }
+
+        function onDragEnd(e) {
+            if (!isMouseDown) return;
+            isMouseDown = false;
+            window.removeEventListener('mousemove', onDragMove);
+            window.removeEventListener('mouseup', onDragEnd);
+            document.body.style.userSelect = '';
+
+            setTimeout(() => {
+                bar.classList.remove('udm-dragging');
+            }, 50);
+
+            if (isDragging) {
+                suppressNextClick = true;
+                e.stopPropagation();
+                e.preventDefault();
+
+                // Compute and store relative offset to media element
+                if (mediaEl && mediaEl.getBoundingClientRect) {
+                    const mRect = mediaEl.getBoundingClientRect();
+                    const bRect = bar.getBoundingClientRect();
+                    bar._customOffset = {
+                        offsetX: bRect.left - mRect.left,
+                        offsetY: bRect.top - mRect.top
+                    };
+                    try {
+                        const ratio = {
+                            xRatio: (bRect.left - mRect.left) / Math.max(1, mRect.width),
+                            yRatio: (bRect.top - mRect.top) / Math.max(1, mRect.height)
+                        };
+                        sessionStorage.setItem('udm_widget_pos_ratio', JSON.stringify(ratio));
+                    } catch (_) {}
+                }
+            }
+        }
+
+        pillWrapper.addEventListener('mousedown', onDragStart);
+        menuHeader.addEventListener('mousedown', onDragStart);
+
+        // Click on icon toggles dropdown (unless finishing a drag gesture)
         const pill = bar.querySelector('.udm-icon-pill');
         pill.addEventListener('click', (e) => {
             e.stopPropagation();
+            if (suppressNextClick) {
+                suppressNextClick = false;
+                return;
+            }
             refreshDropdownFormats(bar, mediaEl, mediaItem, isAudio);
             bar.classList.toggle('dropdown-open');
         });
 
-        // Close button inside dropdown
+        // Close button inside the floating pill dismisses widget for this video
+        const pillClose = bar.querySelector('.udm-pill-close');
+        pillClose.addEventListener('click', (e) => {
+            e.stopPropagation();
+            bar.remove();
+            if (mediaEl) {
+                mediaEl._udmDismissed = true;
+                mediaEl._udmBarAttached = false;
+            }
+        });
+
+        // Close button inside dropdown menu
         bar.querySelector('.udm-menu-close').addEventListener('click', (e) => {
             e.stopPropagation();
             bar.classList.remove('dropdown-open');
