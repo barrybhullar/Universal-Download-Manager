@@ -243,3 +243,18 @@
   * Build DMG (`make dmg`).
   * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
   * Codesign check and user verification.
+
+## Phase 16: Singleton Floating Download Trigger & Active Player Attachment
+- [x] In `extension/content.js`:
+  * Enforce strict singleton pattern: exactly ONE `#udm-singleton-bar` in the entire DOM; prune any legacy or duplicate `.udm-video-trigger-container` elements.
+  * Dynamically attach singleton bar to `currentTargetMedia`: update positioning and dropdown formats only for the currently active/hovered player.
+  * Only activate on user interaction: `play` event or `mouseenter` on player containers; do NOT spawn buttons for paused media elements on page load.
+  * Enforce minimum visible dimensions (`rect.width >= 160 && rect.height >= 90`) to filter out tiny background audio, preview thumbnails, and tracking tags.
+  * In message listeners (`YOUTUBE_FORMATS_DETECTED`, `MEDIA_DETECTED`, `mediaDetected`), update singleton bar without creating redundant DOM nodes.
+  * Connect close button to hide singleton bar and mark active media dismissed.
+- [x] Verification Cascade:
+  * Run test suite (`make test`).
+  * Run clean build (`make clean && make all`).
+  * Build DMG (`make dmg`).
+  * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
+  * Codesign check and user verification.

@@ -152,7 +152,7 @@
                 });
             } catch (_) {}
 
-            const activeMedia = document.querySelector('video, audio');
+            const activeMedia = document.querySelector('video:not([paused]), audio:not([paused])') || currentTargetMedia;
             if (activeMedia) {
                 showFloatingDownloadBar(activeMedia, mediaItem, mediaType === 'audio');
             }
@@ -165,83 +165,87 @@
         mediaElements.forEach((el) => hookMediaElement(el));
     }
 
+    // Global state for Singleton Floating Download Trigger
+    let singletonFloatingBar = null;
+    let currentTargetMedia = null;
+    let currentTargetItem = null;
+    let currentTargetIsAudio = false;
+
     function hookMediaElement(mediaEl) {
         if (mediaEl.dataset.udmHooked) return;
         mediaEl.dataset.udmHooked = 'true';
 
         const isAudio = mediaEl.tagName.toLowerCase() === 'audio';
 
-        const onMediaActive = () => {
-            // Ignore tiny elements (tracking beacons, invisible audio tags)
-            if (!isAudio) {
-                const rect = mediaEl.getBoundingClientRect();
-                if (rect.width > 0 && rect.height > 0 && (rect.width < 140 || rect.height < 90)) {
-                    return;
-                }
-            }
-
-            const src = mediaEl.currentSrc || mediaEl.src || (mediaEl.querySelector('source') ? mediaEl.querySelector('source').src : '');
-            if (!src || src.startsWith('blob:') || src.startsWith('data:')) {
-                showFloatingDownloadBar(mediaEl, null, isAudio);
+        const triggerActivation = () => {
+            if (mediaEl._udmDismissed) return;
+            const rect = mediaEl.getBoundingClientRect();
+            // Strictly ignore tiny elements (tracking beacons, invisible audio tags, thumbnail previews)
+            if (rect.width > 0 && rect.height > 0 && (rect.width < 160 || rect.height < 90)) {
                 return;
             }
 
-            const cleanTitle = getCleanPageTitle(isAudio ? 'audio' : 'video');
-            const ext = isAudio ? 'mp3' : 'mp4';
-            const filename = `${cleanTitle}.${ext}`;
+            const src = mediaEl.currentSrc || mediaEl.src || (mediaEl.querySelector('source') ? mediaEl.querySelector('source').src : '');
+            let mediaItem = null;
+            if (src && !src.startsWith('blob:') && !src.startsWith('data:')) {
+                const cleanTitle = getCleanPageTitle(isAudio ? 'audio' : 'video');
+                const ext = isAudio ? 'mp3' : 'mp4';
+                mediaItem = {
+                    id: 'dom_' + Math.random().toString(36).substring(2, 9),
+                    url: src,
+                    title: cleanTitle,
+                    filename: `${cleanTitle}.${ext}`,
+                    ext: ext.toUpperCase(),
+                    type: isAudio ? 'audio' : 'video',
+                    sizeBytes: 0,
+                    detectedAt: Date.now()
+                };
+                recordStream(mediaItem);
 
-            const mediaItem = {
-                id: 'dom_' + Math.random().toString(36).substring(2, 9),
-                url: src,
-                title: cleanTitle,
-                filename: filename,
-                ext: ext.toUpperCase(),
-                type: isAudio ? 'audio' : 'video',
-                sizeBytes: 0,
-                detectedAt: Date.now()
-            };
-
-            recordStream(mediaItem);
-
-            try {
-                chrome.runtime.sendMessage({
-                    action: 'mediaDetectedFromDOM',
-                    media: mediaItem
-                });
-            } catch (_) {}
+                try {
+                    chrome.runtime.sendMessage({
+                        action: 'mediaDetectedFromDOM',
+                        media: mediaItem
+                    });
+                } catch (_) {}
+            }
 
             showFloatingDownloadBar(mediaEl, mediaItem, isAudio);
         };
 
-        mediaEl.addEventListener('play', onMediaActive);
-        mediaEl.addEventListener('loadeddata', onMediaActive);
-        mediaEl.addEventListener('canplay', onMediaActive);
+        // Activate when user plays the media
+        mediaEl.addEventListener('play', triggerActivation);
 
-        if (!mediaEl.paused && mediaEl.readyState >= 2) {
-            onMediaActive();
+        // Activate when user hovers over media player
+        const playerContainer = mediaEl.closest('.html5-video-player, [class*="player"], .video-container, [data-player]') || mediaEl;
+        playerContainer.addEventListener('mouseenter', triggerActivation, { passive: true });
+
+        // If media is already actively playing right now, activate it
+        if (!mediaEl.paused && mediaEl.readyState >= 2 && mediaEl.currentTime > 0) {
+            triggerActivation();
         }
     }
 
-    // 2. Icon-Only Floating Download Trigger with Click-Only Dropdown
-    function showFloatingDownloadBar(mediaEl, mediaItem, isAudio) {
-        if (!isAutoCaptureEnabled) return;
-        if (!document.body) return;
-
-        // Prevent duplicate buttons for same media element or if dismissed by user
-        if (mediaEl && (mediaEl._udmBarAttached || mediaEl._udmDismissed)) {
-            // If we now have updated YouTube formats, refresh the formats menu if present
-            if (mediaEl._udmBarElement && latestYouTubeFormats) {
-                refreshDropdownFormats(mediaEl._udmBarElement, mediaEl, mediaItem, isAudio);
+    // 2. Strict Singleton Floating Download Trigger Manager
+    function getOrCreateFloatingBar() {
+        // Prune any duplicate or orphan trigger bars in the DOM
+        const existingBars = document.querySelectorAll('.udm-video-trigger-container');
+        for (let i = 0; i < existingBars.length; i++) {
+            if (existingBars[i].id !== 'udm-singleton-bar') {
+                existingBars[i].remove();
             }
-            return;
         }
 
-        const bar = document.createElement('div');
-        bar.className = 'udm-video-trigger-container';
-        if (mediaEl) {
-            mediaEl._udmBarAttached = true;
-            mediaEl._udmBarElement = bar;
+        let bar = document.getElementById('udm-singleton-bar');
+        if (bar) {
+            singletonFloatingBar = bar;
+            return bar;
         }
+
+        bar = document.createElement('div');
+        bar.id = 'udm-singleton-bar';
+        bar.className = 'udm-video-trigger-container';
+        singletonFloatingBar = bar;
 
         bar.innerHTML = `
             <div class="udm-pill-wrapper" title="UDM Download (Drag to reposition, click to choose format)">
@@ -273,8 +277,8 @@
 
             <div class="udm-dropdown-menu">
                 <div class="udm-menu-header">
-                    <div class="udm-menu-title" title="${getCleanPageTitle(isAudio ? 'audio' : 'video')}">
-                        ${getCleanPageTitle(isAudio ? 'audio' : 'video')}
+                    <div class="udm-menu-title" title="Download Media">
+                        Download Media
                     </div>
                     <div class="udm-menu-close" title="Close">✕</div>
                 </div>
@@ -529,16 +533,18 @@
             document.head.appendChild(styleTag);
         }
 
-        // POSITIONING: Anchor at the side (middle-lower, never top of the video)
+        // POSITIONING: Anchor at the side of currentTargetMedia (middle-lower, never top of the video)
         function updatePosition() {
             if (!bar.isConnected) return;
+            const mediaEl = currentTargetMedia;
             if (!mediaEl || !document.contains(mediaEl) || mediaEl._udmDismissed) {
-                bar.remove();
+                bar.style.display = 'none';
                 return;
             }
 
             const rect = mediaEl.getBoundingClientRect();
-            if (rect.width < 100 || rect.height < 70 || rect.bottom < 0 || rect.top > window.innerHeight) {
+            // Stricter minimum size: ignore invisible or tiny tracking tags / preview thumbnails
+            if (rect.width < 160 || rect.height < 90 || rect.bottom < 0 || rect.top > window.innerHeight) {
                 bar.style.display = 'none';
                 return;
             }
@@ -611,10 +617,10 @@
                 bar.classList.remove('open-up');
             }
         }
+        bar._updatePosition = updatePosition;
 
         window.addEventListener('scroll', updatePosition, { passive: true });
         window.addEventListener('resize', updatePosition, { passive: true });
-        setTimeout(updatePosition, 50);
 
         // DRAG AND DROP CAPABILITY
         let isMouseDown = false;
@@ -704,9 +710,9 @@
                 e.stopPropagation();
                 e.preventDefault();
 
-                // Compute and store relative offset to media element
-                if (mediaEl && mediaEl.getBoundingClientRect) {
-                    const mRect = mediaEl.getBoundingClientRect();
+                // Compute and store relative offset to active media element
+                if (currentTargetMedia && currentTargetMedia.getBoundingClientRect) {
+                    const mRect = currentTargetMedia.getBoundingClientRect();
                     const bRect = bar.getBoundingClientRect();
                     bar._customOffset = {
                         offsetX: bRect.left - mRect.left,
@@ -734,7 +740,7 @@
                 suppressNextClick = false;
                 return;
             }
-            refreshDropdownFormats(bar, mediaEl, mediaItem, isAudio);
+            refreshDropdownFormats(bar, currentTargetMedia, currentTargetItem, currentTargetIsAudio);
             bar.classList.toggle('dropdown-open');
         });
 
@@ -742,10 +748,9 @@
         const pillClose = bar.querySelector('.udm-pill-close');
         pillClose.addEventListener('click', (e) => {
             e.stopPropagation();
-            bar.remove();
-            if (mediaEl) {
-                mediaEl._udmDismissed = true;
-                mediaEl._udmBarAttached = false;
+            bar.style.display = 'none';
+            if (currentTargetMedia) {
+                currentTargetMedia._udmDismissed = true;
             }
         });
 
@@ -762,10 +767,31 @@
             }
         });
 
-        // Render initial formats
-        refreshDropdownFormats(bar, mediaEl, mediaItem, isAudio);
         document.body.appendChild(bar);
-        updatePosition();
+        return bar;
+    }
+
+    // 3. Show or Update the Singleton Floating Download Bar
+    function showFloatingDownloadBar(mediaEl, mediaItem, isAudio) {
+        if (!isAutoCaptureEnabled) return;
+        if (!document.body) return;
+        if (!mediaEl || !document.contains(mediaEl) || mediaEl._udmDismissed) return;
+
+        // Verify dimensions: ignore invisible or tiny tracking tags / preview thumbnails
+        const rect = mediaEl.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0 && (rect.width < 160 || rect.height < 90)) {
+            return;
+        }
+
+        currentTargetMedia = mediaEl;
+        currentTargetItem = mediaItem;
+        currentTargetIsAudio = isAudio;
+
+        const bar = getOrCreateFloatingBar();
+        refreshDropdownFormats(bar, currentTargetMedia, currentTargetItem, currentTargetIsAudio);
+        if (typeof bar._updatePosition === 'function') {
+            bar._updatePosition();
+        }
     }
 
     // Populate or update the list of available resolutions & audio formats
@@ -1009,7 +1035,7 @@
     chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
         if (req.action === 'mediaDetected' && req.media) {
             recordStream(req.media);
-            const player = document.querySelector('video') || document.querySelector('audio');
+            const player = document.querySelector('video:not([paused]), audio:not([paused])') || currentTargetMedia;
             if (player) {
                 showFloatingDownloadBar(player, req.media, req.media.type === 'audio');
             }

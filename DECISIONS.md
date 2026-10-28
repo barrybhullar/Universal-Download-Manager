@@ -175,3 +175,23 @@
   5. Opacity & Invariants:
      - Preserve 20% idle opacity, smoothly transitioning to 100% on hover, drag, and open dropdown.
      - Keep download speed core engines untouched.
+
+### ADR-016: Singleton Floating Download Trigger & Active Player Attachment
+- **Date**: 2026-10-28
+- **Status**: Accepted & Implemented
+- **Context**:
+  - In `extension/content.js`, `showFloatingDownloadBar` previously created a new `document.createElement('div')` and called `document.body.appendChild(bar)` on every media element detected and on every network stream detected.
+  - On pages containing multiple media elements (galleries, carousels, playlists, AI video generation platforms like "Nano Banana 2.1", social feeds), or upon React virtual DOM re-renders, 10+ duplicate UDM buttons spawned simultaneously across the page in a row.
+- **Decision**:
+  1. Enforce a Strict Singleton Floating Trigger:
+     - Only ONE floating download widget (`#udm-singleton-bar`) may exist in the entire DOM at any given moment.
+     - Scan for and immediately prune any redundant `.udm-video-trigger-container` elements.
+  2. Active Player Dynamic Attachment:
+     - The singleton trigger attaches dynamically to the `currentTargetMedia`:
+       - Triggered upon `play` on any video/audio element.
+       - Triggered upon `mouseenter` on any media player container (`.html5-video-player`, `[class*="player"]`, `.video-container`).
+       - If multiple media elements exist on page load, paused elements DO NOT spawn download buttons.
+  3. Minimum Size & Visibility Threshold:
+     - Require minimum dimensions (`rect.width >= 160 && rect.height >= 90`) to prevent attaching to tiny tracking beacons, thumbnails, or invisible background audio elements.
+  4. Dismiss Handling:
+     - Closing the widget hides the singleton bar and marks the active media element as dismissed.
