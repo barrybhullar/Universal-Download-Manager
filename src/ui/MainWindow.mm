@@ -244,6 +244,7 @@
         [self setupStatusBarItem];
         [self refreshDownloads];
         [self startPolling];
+        [self registerCallbacks];
     }
     return self;
 }

@@ -743,22 +743,6 @@ if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
                     } catch (_) {}
                 }
 
-                recordCancelledDownloadId(downloadItem.id);
-
-                // Cancel the browser download immediately
-                try {
-                    chrome.downloads.cancel(downloadItem.id, () => {
-                        chrome.downloads.erase({ id: downloadItem.id }, () => {
-                            if (chrome.runtime.lastError) {}
-                        });
-                    });
-                } catch (_) {}
-
-                // Always call suggest() with the best filename
-                try {
-                    suggest({ filename: origFn || downloadItem.filename || 'download' });
-                } catch (_) {}
-
                 const sizeBytes = downloadItem.fileSize || downloadItem.totalBytes || downloadItem.sizeBytes || (cached ? cached.contentLength : 0);
 
                 // Fallback effective referrer to active tab URL if downloadItem.referrer is empty
@@ -775,9 +759,24 @@ if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
                 // Fetch comprehensive browser cookies across download domain, referrer, and parent domain
                 const cookies = await getComprehensiveCookies(url, effectiveReferrer);
 
-                await sendDownloadToApp(url, origFn, sizeBytes, effectiveReferrer || url.split('?')[0], cookies, navigator.userAgent, effectiveReferrer);
+                // Send download to UDM desktop application
+                const res = await sendDownloadToApp(url, origFn, sizeBytes, effectiveReferrer || url.split('?')[0], cookies, navigator.userAgent, effectiveReferrer);
+
+                if (res && res.success && (res.data?.id || !res.error)) {
+                    // Confirmed accepted by UDM! Safely cancel and erase the native Chrome download
+                    recordCancelledDownloadId(downloadItem.id);
+                    try {
+                        chrome.downloads.cancel(downloadItem.id, () => {
+                            chrome.downloads.erase({ id: downloadItem.id }, () => {});
+                        });
+                    } catch (_) {}
+                } else {
+                    // UDM desktop app is offline or refused: safely fallback to native Chrome download!
+                    console.warn('[UDM] Fallback to native Chrome download (UDM transfer failed or offline):', res);
+                    suggest({ filename: origFn || downloadItem.filename || 'download' });
+                }
             } catch (err) {
-                console.warn('[UDM] Error during onDeterminingFilename:', err);
+                console.warn('[UDM] Error during onDeterminingFilename, falling back to browser:', err);
                 try { suggest(); } catch (_) {}
             }
         })();
@@ -819,12 +818,6 @@ chrome.downloads.onCreated.addListener(async (downloadItem) => {
         const isAppRunning = await checkAppHealth();
         if (!isAppRunning || !shouldCaptureDownload(downloadItem, autoCapture, capture_file_types)) return;
 
-        recordCancelledDownloadId(downloadItem.id);
-        try {
-            await chrome.downloads.cancel(downloadItem.id);
-            await chrome.downloads.erase({ id: downloadItem.id });
-        } catch (_) {}
-
         const url = downloadItem.finalUrl || downloadItem.url;
         let origFn = downloadItem.filename || '';
         if (origFn.includes('/') || origFn.includes('\\')) {
@@ -854,7 +847,14 @@ chrome.downloads.onCreated.addListener(async (downloadItem) => {
 
         const cookies = await getComprehensiveCookies(url, effectiveReferrer);
 
-        await sendDownloadToApp(url, origFn, sizeBytes, effectiveReferrer || url.split('?')[0], cookies, navigator.userAgent, effectiveReferrer);
+        const res = await sendDownloadToApp(url, origFn, sizeBytes, effectiveReferrer || url.split('?')[0], cookies, navigator.userAgent, effectiveReferrer);
+        if (res && res.success && (res.data?.id || !res.error)) {
+            recordCancelledDownloadId(downloadItem.id);
+            try {
+                await chrome.downloads.cancel(downloadItem.id);
+                await chrome.downloads.erase({ id: downloadItem.id });
+            } catch (_) {}
+        }
     }
 });
 

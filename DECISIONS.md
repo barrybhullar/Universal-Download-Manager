@@ -242,3 +242,18 @@
      - Scan and detect downloadable archive/software files (`.zip`, `.rar`, `.7z`, `.dmg`, `.iso`, `.pdf`, `.exe`, `.tar`, `.gz`, `.pkg`, etc.) on the current page and display them under a dedicated section in the popup with 1-click "Download with UDM" action.
   4. Synchronized Auto-Capture Defaults:
      - Standardize `autoCapture: true` default across `popup.js` and `background.js`.
+
+### ADR-019: Fail-Safe Browser Download Interception & Elimination of DOM Click Hijacking
+- **Date**: 2026-10-30
+- **Status**: Accepted
+- **Context**:
+  - The user reported: "download not work from page i cannot able to download".
+  - Root causes:
+    1. DOM Click Hijacking in `content.js`: A capturing `click` listener called `e.preventDefault()` and `e.stopPropagation()` on all `<a>` tags matching file extensions. This killed native browser navigation and webpage click handlers (e.g. single-page applications, dynamic download token generators, form submissions, and Cloudflare-protected sites like Sonniss).
+    2. Premature Download Cancellation in `background.js`: In `chrome.downloads.onDeterminingFilename`, the Chrome browser download was cancelled *before* verifying that UDM successfully received and accepted the download. If UDM was unresponsive or returned an error, the download was killed in both Chrome and UDM, preventing the user from downloading.
+    3. Silent Dropping in `Orchestrator::prebuffer_download`: Clicking a link for a URL that was previously in the database with status `queued`, `paused`, or `error` silently returned `existing->id` without showing the confirmation dialog or starting the transfer.
+- **Decision**:
+  1. Remove `e.preventDefault()` on normal HTTP/HTTPS links in `content.js`: Allow browser navigation and webpage scripts to execute naturally. Let Chromium's native `chrome.downloads.onDeterminingFilename` handle interception at the download layer.
+  2. Fail-Safe Download Handshake: In `background.js`, only cancel the Chrome download after `sendDownloadToApp` returns a confirmed success. If UDM is offline or fails, immediately fallback to native Chrome download via `suggest()`.
+  3. Re-trigger Dialog for Existing Tasks: In `Orchestrator::prebuffer_download`, re-fire `new_download_request_cb_` for queued, paused, or errored tasks so user clicks always bring up the download dialog.
+  4. "Download in Browser" Option in `DownloadConfirmationDialog`: Add a prominent "Download in Browser" button directly to the confirmation dialog for instant 1-click fallback.

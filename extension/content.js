@@ -1134,27 +1134,10 @@
             return;
         }
 
-        // Intercept user-specified file extensions from preferences (e.g. .exe, .zip, .dmg, etc.)
-        if (href.startsWith('http://') || href.startsWith('https://')) {
-            const rawPath = href.split('?')[0].split('#')[0];
-            const cleanUrl = rawPath.toLowerCase();
-            const isMatch = cachedCaptureTypes.some(ext => cleanUrl.endsWith('.' + ext));
-            if (isMatch) {
-                e.preventDefault();
-                e.stopPropagation();
-                let fn = rawPath.split('/').pop() || 'download';
-                try { fn = decodeURIComponent(fn); } catch (_) {}
-                chrome.runtime.sendMessage({
-                    action: 'sendDownload',
-                    url: href,
-                    filename: fn,
-                    pageUrl: window.location.href
-                }, () => {
-                    showNotificationToast(`⚡ Intercepted & sent to UDM: ${fn}`);
-                });
-                return;
-            }
-        }
+        // For regular http/https downloads: DO NOT preventDefault!
+        // Allow the browser navigation / click event to fire naturally so Chrome resolves
+        // session cookies, tokens, and Content-Disposition headers.
+        // Chrome's onDeterminingFilename in background.js intercepts the download reliably!
     }, true);
 
     function showNotificationToast(text) {

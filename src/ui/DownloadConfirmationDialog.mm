@@ -38,6 +38,7 @@ static inline NSString* toNSString(const std::string& str) {
     NSButton* _startBtn;
     NSButton* _laterBtn;
     NSButton* _cancelBtn;
+    NSButton* _browserBtn;
 
     NSTimer* _pollTimer;
 }
@@ -294,7 +295,7 @@ static inline NSString* toNSString(const std::string& str) {
     // Pre-buffering runs silently in background (UI box removed per user request)
 
     // Bottom Action Buttons
-    _cancelBtn = [[NSButton alloc] initWithFrame:NSMakeRect(24, 16, 100, 32)];
+    _cancelBtn = [[NSButton alloc] initWithFrame:NSMakeRect(20, 16, 90, 32)];
     _cancelBtn.title = @"Cancel";
     _cancelBtn.bezelStyle = NSBezelStyleRounded;
     _cancelBtn.target = self;
@@ -302,7 +303,15 @@ static inline NSString* toNSString(const std::string& str) {
     _cancelBtn.toolTip = @"Cancel and dismiss this download request";
     [cv addSubview:_cancelBtn];
 
-    _laterBtn = [[NSButton alloc] initWithFrame:NSMakeRect(340, 16, 125, 32)];
+    _browserBtn = [[NSButton alloc] initWithFrame:NSMakeRect(118, 16, 175, 32)];
+    _browserBtn.title = @"Download in Browser";
+    _browserBtn.bezelStyle = NSBezelStyleRounded;
+    _browserBtn.target = self;
+    _browserBtn.action = @selector(onDownloadInBrowserClicked);
+    _browserBtn.toolTip = @"Bypass UDM and download directly through your browser";
+    [cv addSubview:_browserBtn];
+
+    _laterBtn = [[NSButton alloc] initWithFrame:NSMakeRect(335, 16, 125, 32)];
     _laterBtn.title = @"Download Later";
     _laterBtn.bezelStyle = NSBezelStyleRounded;
     _laterBtn.target = self;
@@ -310,7 +319,7 @@ static inline NSString* toNSString(const std::string& str) {
     _laterBtn.toolTip = @"Save to download queue without starting transfer immediately";
     [cv addSubview:_laterBtn];
 
-    _startBtn = [[NSButton alloc] initWithFrame:NSMakeRect(472, 16, 125, 32)];
+    _startBtn = [[NSButton alloc] initWithFrame:NSMakeRect(468, 16, 128, 32)];
     _startBtn.title = @"Start Download";
     _startBtn.bezelStyle = NSBezelStyleRounded;
     _startBtn.keyEquivalent = @"\r";
@@ -365,6 +374,10 @@ static inline NSString* toNSString(const std::string& str) {
             _sizeLabel.stringValue = [NSString stringWithFormat:@"%.2f MB (%lld bytes)", mb, (long long)total];
         }
         _sizeLabel.textColor = [NSColor labelColor];
+    } else if (rec.status == "error") {
+        NSString* err = toNSString(rec.error_message.empty() ? "Server returned error (Cloudflare or auth required)" : rec.error_message);
+        _sizeLabel.stringValue = [NSString stringWithFormat:@"⚠️ %@", err];
+        _sizeLabel.textColor = [NSColor systemRedColor];
     }
 }
 
@@ -522,6 +535,33 @@ static inline NSString* toNSString(const std::string& str) {
 
     if (_delegate && [_delegate respondsToSelector:@selector(downloadDidCancelWithId:)]) {
         [_delegate downloadDidCancelWithId:dlId];
+    }
+}
+
+- (void)onDownloadInBrowserClicked {
+    [self stopTimer];
+    if (_orchestrator && !_url.empty()) {
+        _orchestrator->add_bypassed_url(_url);
+        std::string clean = _url.substr(0, _url.find_first_of("?#"));
+        if (!clean.empty() && clean != _url) {
+            _orchestrator->add_bypassed_url(clean);
+        }
+    }
+    if (_orchestrator && !_downloadId.empty()) {
+        _orchestrator->discard_download(_downloadId);
+    }
+
+    NSString* targetUrl = toNSString(_url);
+    NSString* dlId = toNSString(_downloadId);
+    _downloadId.clear();
+    [self close];
+
+    if (_delegate && [_delegate respondsToSelector:@selector(downloadDidCancelWithId:)]) {
+        [_delegate downloadDidCancelWithId:dlId];
+    }
+
+    if (targetUrl && targetUrl.length > 0) {
+        [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:targetUrl]];
     }
 }
 

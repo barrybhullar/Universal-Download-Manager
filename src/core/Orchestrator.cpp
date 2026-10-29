@@ -371,9 +371,29 @@ std::string Orchestrator::prebuffer_download(const std::string& url, const std::
                         }
                         return existing->id;
                     }
-                } else if (existing->status == "downloading" || existing->status == "queued" || existing->status == "connecting" || existing->status == "paused") {
-                    std::cout << "[UDM] URL already in database with status: " << existing->status << " (ID: " << existing->id << ")" << std::endl;
+                } else if (existing->status == "downloading" || existing->status == "connecting") {
+                    std::cout << "[UDM] URL already in progress: " << existing->id << std::endl;
+                    if (duplicate_cb_) {
+                        duplicate_cb_(existing->id, *existing, "already_downloading");
+                    }
                     return existing->id;
+                } else if (existing->status == "queued" || existing->status == "paused" || existing->status == "error") {
+                    std::cout << "[UDM] Re-triggering dialog for existing " << existing->status << " download: " << existing->id << std::endl;
+                    cb_to_fire = new_download_request_cb_;
+                    rec_id = existing->id;
+                    rec_url = existing->source_url;
+                    rec_filename = existing->filename;
+                    rec_dest_dir = existing->destination_dir;
+
+                    auto it_t = tasks_.find(existing->id);
+                    if (it_t != tasks_.end() && it_t->second) {
+                        it_t->second->async_probe();
+                    } else {
+                        auto task = std::make_shared<DownloadTask>(*existing, db_, adapters_, cookies, user_agent, referer);
+                        tasks_[existing->id] = task;
+                        task->async_probe();
+                    }
+                    goto fire_callback;
                 }
             }
         }
@@ -454,6 +474,7 @@ std::string Orchestrator::prebuffer_download(const std::string& url, const std::
         rec_dest_dir = record.destination_dir;
     }
 
+fire_callback:
     // Rule 2: NEVER invoke UI callbacks while holding mutex_. Unlock first, then fire callback.
     if (cb_to_fire) {
         cb_to_fire(rec_id, rec_url, rec_filename, rec_dest_dir);

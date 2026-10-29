@@ -303,3 +303,25 @@
   * Build DMG (`make dmg`).
   * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
   * Codesign check and user verification.
+
+## Phase 19: Fail-Safe Browser Download Interception & Elimination of DOM Click Hijacking
+- [x] In `extension/content.js`:
+  * Remove `e.preventDefault()` and `e.stopPropagation()` from normal HTTP/HTTPS links so webpage scripts, single-page navigation, and browser requests proceed natively.
+  * Retain `magnet:?xt=` handling and Alt-key browser bypass.
+- [x] In `extension/background.js`:
+  * Implement fail-safe download handshake: only cancel the native Chrome download after `sendDownloadToApp` confirms successful acceptance by UDM.
+  * If UDM desktop app is unreachable or fails, fallback to Chrome native download via `suggest()` so downloads never fail.
+- [x] In `src/core/Orchestrator.cpp`:
+  * Re-fire `new_download_request_cb_` when existing tasks are in status `queued`, `paused`, or `error` so user clicks always bring up the download confirmation dialog.
+- [x] In `src/ui/DownloadConfirmationDialog.mm`:
+  * Add a prominent "Download in Browser" button directly to the confirmation dialog for instant 1-click fallback.
+  * Update size label to show error state if server rejects with 403 or auth required.
+- [x] In `src/ui/MainWindow.mm`:
+  * Guarantee `registerCallbacks` is called directly during `initWithOrchestrator:`.
+- [x] Verification Cascade:
+  * Run test suite (`make test`).
+  * Run clean build (`make clean && make all`).
+  * Build DMG (`make dmg`).
+  * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
+  * Restart running UDM application bundle.
+  * Codesign check and user verification.
