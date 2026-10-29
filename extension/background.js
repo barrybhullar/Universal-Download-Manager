@@ -189,7 +189,12 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
         return true;
     }
     if (req.action === 'sendDownload') {
-        sendDownloadToApp(req.url, req.filename || '', req.sizeBytes || 0, req.pageUrl || '').then(res => sendResponse(res));
+        const pageUrl = req.pageUrl || sender.tab?.url || '';
+        getComprehensiveCookies(req.url, pageUrl).then((cookies) => {
+            sendDownloadToApp(req.url, req.filename || '', req.sizeBytes || 0, pageUrl, cookies, navigator.userAgent, pageUrl).then(res => sendResponse(res));
+        }).catch(() => {
+            sendDownloadToApp(req.url, req.filename || '', req.sizeBytes || 0, pageUrl).then(res => sendResponse(res));
+        });
         return true;
     }
     if (req.action === 'sendTorrent') {
@@ -457,6 +462,36 @@ const activeUdmUrls = new Map();
 
 const DEFAULT_CAPTURE_EXTS = 'EXE ZIP RAR 7Z DMG ISO TAR GZ PKG BIN APK MSI PDF DOC DOCX XLS XLSX PPT PPTX TORRENT MKV MP4 AVI MOV WEBM FLV M4V MP3 FLAC WAV AAC OGG M4A';
 
+// Master Extension Enabled State
+let isExtensionMasterActive = true;
+
+async function checkExtensionActive() {
+    const { extensionEnabled } = await chrome.storage.local.get({ extensionEnabled: true });
+    isExtensionMasterActive = (extensionEnabled !== false);
+    updateExtensionBadge(isExtensionMasterActive);
+    return isExtensionMasterActive;
+}
+
+function updateExtensionBadge(enabled) {
+    if (!enabled) {
+        chrome.action.setBadgeText({ text: 'OFF' });
+        chrome.action.setBadgeBackgroundColor({ color: '#ef4444' }); // Red
+    } else {
+        chrome.action.setBadgeText({ text: '' });
+    }
+}
+
+// Initialize master badge state
+checkExtensionActive();
+
+chrome.storage.onChanged.addListener((changes) => {
+    if (changes.extensionEnabled !== undefined) {
+        isExtensionMasterActive = (changes.extensionEnabled.newValue !== false);
+        updateExtensionBadge(isExtensionMasterActive);
+        console.log('[UDM] Master Extension state changed:', isExtensionMasterActive ? 'ENABLED' : 'DISABLED');
+    }
+});
+
 // Bypassed URLs (users holding Alt key or clicking 'Download in Browser')
 const bypassedUrls = new Map();
 
@@ -477,11 +512,18 @@ function recordBypassedUrl(url) {
 
 function isBypassed(url) {
     if (!url) return false;
+    const cleanUrl = url.split('?')[0].split('#')[0].toLowerCase();
     const now = Date.now();
     for (const [u, ts] of bypassedUrls.entries()) {
-        if (now - ts > 60000) bypassedUrls.delete(u);
-        else if (u === url || url.startsWith(u) || u.startsWith(url)) {
-            return true;
+        if (now - ts > 60000) {
+            bypassedUrls.delete(u);
+        } else {
+            const cleanU = u.split('?')[0].split('#')[0].toLowerCase();
+            if (cleanUrl === cleanU || url === u) {
+                // Consume single-use bypass so future downloads can be captured!
+                bypassedUrls.delete(u);
+                return true;
+            }
         }
     }
     return false;
@@ -493,7 +535,7 @@ async function getComprehensiveCookies(downloadUrl, referrerUrl) {
     const queries = [];
 
     if (downloadUrl) queries.push({ url: downloadUrl });
-    if (referrerUrl) queries.push({ url: referrerUrl });
+    if (referrerUrl && referrerUrl.startsWith('http')) queries.push({ url: referrerUrl });
 
     // Extract root domains & hostnames
     const hosts = [];
@@ -501,17 +543,20 @@ async function getComprehensiveCookies(downloadUrl, referrerUrl) {
         if (downloadUrl) hosts.push(new URL(downloadUrl).hostname);
     } catch (_) {}
     try {
-        if (referrerUrl) hosts.push(new URL(referrerUrl).hostname);
+        if (referrerUrl && referrerUrl.startsWith('http')) hosts.push(new URL(referrerUrl).hostname);
     } catch (_) {}
 
     for (const host of hosts) {
-        queries.push({ domain: host });
-        queries.push({ domain: '.' + host });
-        const parts = host.split('.');
-        if (parts.length >= 2) {
-            const root = parts.slice(-2).join('.');
-            queries.push({ domain: root });
-            queries.push({ domain: '.' + root });
+        const cleanHost = host.replace(/^\.+/, '');
+        if (cleanHost) {
+            queries.push({ domain: cleanHost });
+            const parts = cleanHost.split('.');
+            if (parts.length >= 2) {
+                const root = parts.slice(-2).join('.');
+                if (root !== cleanHost) {
+                    queries.push({ domain: root });
+                }
+            }
         }
     }
 
@@ -535,6 +580,11 @@ async function getComprehensiveCookies(downloadUrl, referrerUrl) {
 // Helper to determine if a downloadItem matches UDM capture criteria
 function shouldCaptureDownload(downloadItem, autoCapture, captureFileTypes) {
     if (!downloadItem) return false;
+
+    // -1. Master Extension ON / OFF check: if disabled, bypass ALL capture
+    if (!isExtensionMasterActive) {
+        return false;
+    }
 
     // 0. Check if user bypassed this download (Alt key held or Download in Browser clicked)
     const url = downloadItem.finalUrl || downloadItem.url || '';
@@ -605,6 +655,12 @@ function shouldCaptureDownload(downloadItem, autoCapture, captureFileTypes) {
 // 4a. Intercept in onDeterminingFilename: this PREVENTS Chrome from showing the native "Save As" dialog!
 if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
     chrome.downloads.onDeterminingFilename.addListener((downloadItem, suggest) => {
+        // Master switch check: if user disabled UDM extension, let Chrome handle everything natively
+        if (!isExtensionMasterActive) {
+            suggest();
+            return false;
+        }
+
         const url = downloadItem.finalUrl || downloadItem.url || '';
         if (!url || url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('chrome-extension:') || url.startsWith('chrome:')) {
             suggest();
@@ -733,6 +789,7 @@ if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
 
 // 4b. Cleanup and fallback in onCreated
 chrome.downloads.onCreated.addListener(async (downloadItem) => {
+    if (!isExtensionMasterActive) return;
     if (cancelledDownloadIds.has(downloadItem.id)) {
         try {
             chrome.downloads.cancel(downloadItem.id);

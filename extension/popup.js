@@ -13,13 +13,42 @@ document.addEventListener('DOMContentLoaded', async () => {
     const mediaCount = document.getElementById('media-count');
     const mediaList = document.getElementById('media-list');
 
+    const toggleMaster = document.getElementById('toggle-master');
+    const masterSwitchCard = document.getElementById('master-switch-card');
+    const masterTitle = document.getElementById('master-title');
+    const masterSubtitle = document.getElementById('master-subtitle');
+    const filesContainer = document.getElementById('detected-files-container');
+    const filesCount = document.getElementById('files-count');
+    const filesList = document.getElementById('files-list');
+
     // 1. Load extension settings
     const settings = await chrome.storage.local.get({
-        autoCapture: false,
+        extensionEnabled: true,
+        autoCapture: true,
         autoMediaPanel: true
     });
     toggleAutoCapture.checked = settings.autoCapture;
     toggleAutoMedia.checked = settings.autoMediaPanel;
+
+    function updateMasterUI(enabled) {
+        toggleMaster.checked = enabled;
+        if (enabled) {
+            masterSwitchCard.classList.remove('disabled');
+            masterTitle.innerHTML = '⚡ UDM EXTENSION: ON';
+            masterSubtitle.innerText = 'Automated download capture enabled';
+        } else {
+            masterSwitchCard.classList.add('disabled');
+            masterTitle.innerHTML = '⏸ UDM EXTENSION: OFF';
+            masterSubtitle.innerText = 'Extension paused — browser handles downloads';
+        }
+    }
+    updateMasterUI(settings.extensionEnabled !== false);
+
+    toggleMaster.addEventListener('change', async () => {
+        const enabled = toggleMaster.checked;
+        updateMasterUI(enabled);
+        await chrome.storage.local.set({ extensionEnabled: enabled });
+    });
 
     toggleAutoCapture.addEventListener('change', async () => {
         await chrome.storage.local.set({ autoCapture: toggleAutoCapture.checked });
@@ -54,7 +83,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     await checkStatus();
 
-    // 3. Query active tab and check for detected media
+    // 3. Query active tab and check for detected media & files
     const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
 
     let cachedMedia = [];
@@ -64,6 +93,53 @@ document.addEventListener('DOMContentLoaded', async () => {
                 cachedMedia = res.media;
                 renderDetectedMedia(res.media);
             }
+        });
+
+        // Scan page for downloadable files (.zip, .rar, .7z, .dmg, .pdf, .exe, etc.)
+        chrome.tabs.sendMessage(activeTab.id, { action: 'getPageDownloadLinks' }, (res) => {
+            if (!chrome.runtime.lastError && res && res.files && res.files.length > 0) {
+                renderDetectedFiles(res.files);
+            }
+        });
+    }
+
+    function renderDetectedFiles(files) {
+        if (!files || files.length === 0) return;
+        filesContainer.style.display = 'block';
+        filesList.innerHTML = '';
+        filesCount.innerText = files.length;
+
+        files.forEach((file) => {
+            const card = document.createElement('div');
+            card.className = 'file-card';
+            card.innerHTML = `
+                <div class="file-info">
+                    <span class="file-ext-badge">${file.ext || 'FILE'}</span>
+                    <span class="file-title" title="${file.url}">${file.filename || file.title}</span>
+                </div>
+                <button class="file-download-btn">⚡ Download</button>
+            `;
+
+            const btn = card.querySelector('.file-download-btn');
+            btn.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                btn.innerText = 'Sending...';
+                const res = await sendToApp(file.url, file.filename, activeTab ? activeTab.url : '');
+                if (res && res.success) {
+                    btn.innerText = '✓ Sent!';
+                    btn.style.background = '#10b981';
+                    btn.style.color = '#fff';
+                    setTimeout(() => {
+                        btn.innerText = '⚡ Download';
+                        btn.style.background = '';
+                        btn.style.color = '';
+                    }, 2500);
+                } else {
+                    btn.innerText = 'Retry';
+                }
+            });
+
+            filesList.appendChild(card);
         });
     }
 
@@ -281,28 +357,26 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (e.key === 'Enter') btnAddUrl.click();
     });
 
-    // Helper: Send download to UDM Desktop Application
+    // Helper: Send download to UDM Desktop Application via background worker (with cookie/header aggregation)
     async function sendToApp(url, title = '', pageUrl = '') {
         const isMagnet = url.startsWith('magnet:') || (!url.startsWith('http') && (url.length === 40 || url.length === 32));
-        const endpoint = isMagnet ? `${UDM_API}/add-torrent` : `${UDM_API}/add-download`;
-        const body = isMagnet ? { torrentId: url } : { url, filename: title, destination: null, pageUrl: pageUrl || '' };
-
-        try {
-            const res = await fetch(endpoint, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body)
+        if (isMagnet) {
+            return new Promise((resolve) => {
+                chrome.runtime.sendMessage({ action: 'sendTorrent', magnet: url }, (res) => {
+                    resolve(res || { success: true });
+                });
             });
-            const data = await res.json();
-            if (data.id || data.success) {
-                return { success: true };
-            } else {
-                alert('UDM: ' + (data.error || 'Failed to start download.'));
-                return { success: false };
-            }
-        } catch (_) {
-            alert('Cannot connect to Universal Download Manager. Please ensure UDM is running from /Applications.');
-            return { success: false };
         }
+
+        return new Promise((resolve) => {
+            chrome.runtime.sendMessage({
+                action: 'sendDownload',
+                url: url,
+                filename: title || '',
+                pageUrl: pageUrl || (activeTab ? activeTab.url : '')
+            }, (res) => {
+                resolve(res || { success: true });
+            });
+        });
     }
 });

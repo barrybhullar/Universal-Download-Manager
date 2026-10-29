@@ -219,3 +219,26 @@
      - Break worker loop on repeated HTTP 403/401 errors and mark status as `error`.
      - In `PopoutDownloader.mm`, display "Download in Browser" button upon 403/auth error, allowing 1-click native browser download.
      - In `content.js`, add `Alt` key click bypass allowing direct native browser downloads.
+
+### ADR-018: Master Extension ON/OFF Switch & Comprehensive File Download Detection
+- **Date**: 2026-10-29
+- **Status**: Accepted
+- **Context**:
+  - The user requested an Extension ON/OFF switch on the extension popup to easily pause and resume UDM interception.
+  - The user reported "not download detected":
+    1. `isBypassed(url)` had an over-broad prefix match (`url.startsWith(u) || u.startsWith(url)`), which falsely bypassed all downloads from a domain if any URL from that domain had been previously bypassed.
+    2. Bypass entries were not consumed upon use, persistently blocking subsequent legitimate download attempts.
+    3. `popup.html` and `popup.js` only listed detected video/audio media; when users were on general download pages with software, archives (ZIP, RAR), or documents (PDF), the popup reported 0 detected files.
+    4. `popup.js` had `autoCapture: false` default in `chrome.storage.local.get`, conflicting with `background.js` default `true`.
+- **Decision**:
+  1. Master Extension ON / OFF Switch:
+     - Introduce `extensionEnabled` in `chrome.storage.local` (default: `true`).
+     - Render a prominent, interactive Master Switch in `popup.html` with real-time status banner: "UDM EXTENSION: ON" vs "UDM EXTENSION: OFF".
+     - When OFF, dynamically display a red `"OFF"` badge on the extension icon toolbar, ignore all download interception in `background.js`, and hide/disable on-page triggers in `content.js`.
+  2. Strict Bypass Resolution & Single-Use Consumption:
+     - Constrain `isBypassed` to exact URL matching (`cleanUrl(url) === cleanUrl(u)`).
+     - Automatically consume and remove the bypass entry once the browser starts downloading, so future downloads of the same link can be captured by UDM.
+  3. Universal Download & File Detection in Popup:
+     - Scan and detect downloadable archive/software files (`.zip`, `.rar`, `.7z`, `.dmg`, `.iso`, `.pdf`, `.exe`, `.tar`, `.gz`, `.pkg`, etc.) on the current page and display them under a dedicated section in the popup with 1-click "Download with UDM" action.
+  4. Synchronized Auto-Capture Defaults:
+     - Standardize `autoCapture: true` default across `popup.js` and `background.js`.

@@ -279,3 +279,27 @@
   * Build DMG (`make dmg`).
   * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
   * Codesign check and user verification.
+
+## Phase 18: Master Extension ON/OFF Switch & Comprehensive File Download Detection
+- [x] In `extension/popup.html`:
+  * Add a prominent Master Extension ON/OFF toggle switch banner at the top of the popup with status pill ("EXTENSION ACTIVE" / "EXTENSION PAUSED").
+  * Add a dedicated "Detected Page Downloads & Files" section that displays all downloadable archive/software files on the active tab with 1-click download button.
+  * Polish layout, typography, and contrast for the master switch.
+- [x] In `extension/popup.js`:
+  * Wire master toggle switch to `chrome.storage.local` setting `extensionEnabled` (default: `true`).
+  * Fix `autoCapture: true` default in `chrome.storage.local.get`.
+  * Implement active tab DOM link scanner in popup (`chrome.tabs.sendMessage({ action: 'getPageDownloadLinks' })`) to display detected downloadable files (.zip, .rar, .7z, .dmg, .iso, .pdf, .exe, etc.).
+- [x] In `extension/background.js`:
+  * Enforce master `extensionEnabled` check: if disabled, bypass all interception in `shouldCaptureDownload`, `onDeterminingFilename`, and `onCreated`, letting Chrome handle all downloads natively.
+  * Update toolbar icon badge dynamically: display red `"OFF"` when disabled, and clear/count when enabled.
+  * Fix `isBypassed(url)`: eliminate broad prefix matching (`u.startsWith(url)`), use exact clean URL matching, and consume (delete) the bypass entry upon use.
+  * Clean up cookie domain querying in `getComprehensiveCookies` (remove leading dot).
+- [x] In `extension/content.js`:
+  * Check `extensionEnabled`: when disabled, hide floating video button and do not intercept link clicks.
+  * Implement message listener for `'getPageDownloadLinks'` to scan `document.querySelectorAll('a[href]')` for downloadable extensions and return clean items to popup.
+- [x] Verification Cascade:
+  * Run test suite (`make test`).
+  * Run clean build (`make clean && make all`).
+  * Build DMG (`make dmg`).
+  * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
+  * Codesign check and user verification.

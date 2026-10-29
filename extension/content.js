@@ -28,17 +28,31 @@
     }
 
     // Load user settings with full media and document extensions
+    let isExtensionMasterActive = true;
     let cachedCaptureTypes = ['exe', 'zip', 'rar', '7z', 'dmg', 'iso', 'tar', 'gz', 'pkg', 'bin', 'apk', 'msi', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'torrent', 'mkv', 'mp4', 'avi', 'mov', 'webm', 'flv', 'm4v', 'mp3', 'flac', 'wav', 'aac', 'ogg', 'm4a'];
     chrome.storage.local.get({
+        extensionEnabled: true,
         autoMediaPanel: true,
         capture_file_types: 'EXE ZIP RAR 7Z DMG ISO TAR GZ PKG BIN APK MSI PDF DOC DOCX XLS XLSX PPT PPTX TORRENT MKV MP4 AVI MOV WEBM FLV M4V MP3 FLAC WAV AAC OGG M4A'
     }, (res) => {
+        isExtensionMasterActive = res.extensionEnabled !== false;
         isAutoCaptureEnabled = res.autoMediaPanel !== false;
         if (res.capture_file_types) {
             cachedCaptureTypes = res.capture_file_types.toLowerCase().split(/\s+/).filter(Boolean);
         }
+        if (!isExtensionMasterActive) {
+            removeExistingFloatingBars();
+        }
     });
     chrome.storage.onChanged.addListener((changes) => {
+        if (changes.extensionEnabled !== undefined) {
+            isExtensionMasterActive = changes.extensionEnabled.newValue !== false;
+            if (!isExtensionMasterActive) {
+                removeExistingFloatingBars();
+            } else {
+                scanAndHookMediaElements();
+            }
+        }
         if (changes.capture_file_types) {
             cachedCaptureTypes = (changes.capture_file_types.newValue || '').toLowerCase().split(/\s+/).filter(Boolean);
         }
@@ -773,7 +787,7 @@
 
     // 3. Show or Update the Singleton Floating Download Bar
     function showFloatingDownloadBar(mediaEl, mediaItem, isAudio) {
-        if (!isAutoCaptureEnabled) return;
+        if (!isExtensionMasterActive || !isAutoCaptureEnabled) return;
         if (!document.body) return;
         if (!mediaEl || !document.contains(mediaEl) || mediaEl._udmDismissed) return;
 
@@ -1031,8 +1045,42 @@
         `).join('');
     }
 
-    // 3. Listen to network-sniffed media from background.js
+    // 3. Listen to network-sniffed media from background.js & popup queries
     chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
+        if (req.action === 'getPageDownloadLinks') {
+            const files = [];
+            const seenUrls = new Set();
+            const downloadExts = new Set([
+                'zip', 'rar', '7z', 'dmg', 'iso', 'tar', 'gz', 'bz2', 'xz', 'zst',
+                'pkg', 'bin', 'apk', 'msi', 'exe', 'pdf', 'doc', 'docx', 'xls', 'xlsx',
+                'ppt', 'pptx', 'mkv', 'mp4', 'avi', 'mov', 'mp3', 'wav', 'flac', 'aac'
+            ]);
+
+            const links = document.querySelectorAll('a[href]');
+            links.forEach((a) => {
+                const href = a.href;
+                if (!href || href.startsWith('javascript:') || href.startsWith('mailto:') || href.startsWith('#')) return;
+                const clean = href.split('?')[0].split('#')[0].toLowerCase();
+                const ext = clean.split('.').pop();
+                if (ext && downloadExts.has(ext)) {
+                    if (!seenUrls.has(href)) {
+                        seenUrls.add(href);
+                        let text = (a.innerText || a.getAttribute('title') || a.getAttribute('aria-label') || '').trim();
+                        let filename = clean.split('/').pop();
+                        try { filename = decodeURIComponent(filename); } catch (_) {}
+                        files.push({
+                            url: href,
+                            filename: filename || 'download.' + ext,
+                            title: text || filename,
+                            ext: ext.toUpperCase()
+                        });
+                    }
+                }
+            });
+            sendResponse({ files: files.slice(0, 30) });
+            return true;
+        }
+
         if (req.action === 'mediaDetected' && req.media) {
             recordStream(req.media);
             const player = document.querySelector('video:not([paused]), audio:not([paused])') || currentTargetMedia;
@@ -1045,6 +1093,7 @@
 
     // 4. Magnet & File Extension Link Click Interceptor
     document.addEventListener('mousedown', (e) => {
+        if (!isExtensionMasterActive) return;
         if (e.altKey) {
             const link = e.target.closest('a');
             if (link && link.href) {
@@ -1054,6 +1103,7 @@
     }, true);
 
     document.addEventListener('click', (e) => {
+        if (!isExtensionMasterActive) return;
         const link = e.target.closest('a');
         if (!link || !link.href) return;
 
@@ -1086,12 +1136,14 @@
 
         // Intercept user-specified file extensions from preferences (e.g. .exe, .zip, .dmg, etc.)
         if (href.startsWith('http://') || href.startsWith('https://')) {
-            const cleanUrl = href.split('?')[0].split('#')[0].toLowerCase();
+            const rawPath = href.split('?')[0].split('#')[0];
+            const cleanUrl = rawPath.toLowerCase();
             const isMatch = cachedCaptureTypes.some(ext => cleanUrl.endsWith('.' + ext));
             if (isMatch) {
                 e.preventDefault();
                 e.stopPropagation();
-                let fn = cleanUrl.split('/').pop() || 'download';
+                let fn = rawPath.split('/').pop() || 'download';
+                try { fn = decodeURIComponent(fn); } catch (_) {}
                 chrome.runtime.sendMessage({
                     action: 'sendDownload',
                     url: href,

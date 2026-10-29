@@ -369,6 +369,146 @@
             transform: translateX(14px);
         }
 
+        /* Master Extension Switch Banner */
+        .master-switch-card {
+            background: linear-gradient(135deg, rgba(6, 182, 212, 0.16), rgba(16, 185, 129, 0.16));
+            border: 1px solid rgba(6, 182, 212, 0.45);
+            border-radius: 10px;
+            padding: 10px 12px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 12px;
+            box-shadow: 0 4px 14px rgba(6, 182, 212, 0.2);
+            transition: all 0.25s ease;
+        }
+        .master-switch-card.disabled {
+            background: rgba(30, 41, 59, 0.55);
+            border-color: rgba(239, 68, 68, 0.4);
+            box-shadow: none;
+        }
+        .master-info {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+        }
+        .master-title {
+            font-size: 11.5px;
+            font-weight: 800;
+            color: #38bdf8;
+            letter-spacing: 0.5px;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .master-switch-card.disabled .master-title {
+            color: #f87171;
+        }
+        .master-subtitle {
+            font-size: 9.5px;
+            color: #94a3b8;
+        }
+        .master-toggle {
+            position: relative;
+            display: inline-block;
+            width: 44px;
+            height: 24px;
+            flex-shrink: 0;
+        }
+        .master-toggle input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+        }
+        .master-slider {
+            position: absolute;
+            cursor: pointer;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background-color: #475569;
+            transition: .25s cubic-bezier(0.16, 1, 0.3, 1);
+            border-radius: 24px;
+            border: 1px solid rgba(255, 255, 255, 0.15);
+        }
+        .master-slider:before {
+            position: absolute;
+            content: "";
+            height: 18px;
+            width: 18px;
+            left: 2px;
+            bottom: 2px;
+            background-color: white;
+            transition: .25s cubic-bezier(0.16, 1, 0.3, 1);
+            border-radius: 50%;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.3);
+        }
+        .master-toggle input:checked + .master-slider {
+            background: linear-gradient(135deg, #06b6d4, #10b981);
+            border-color: rgba(6, 182, 212, 0.6);
+        }
+        .master-toggle input:checked + .master-slider:before {
+            transform: translateX(20px);
+        }
+
+        /* Detected Files List */
+        .file-card {
+            background: rgba(15, 23, 42, 0.85);
+            border: 1px solid rgba(56, 189, 248, 0.25);
+            border-radius: 8px;
+            padding: 8px 10px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 5px;
+            transition: all 0.15s;
+        }
+        .file-card:hover {
+            border-color: rgba(56, 189, 248, 0.5);
+            background: rgba(15, 23, 42, 0.95);
+        }
+        .file-info {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            min-width: 0;
+            flex: 1;
+        }
+        .file-ext-badge {
+            background: rgba(6, 182, 212, 0.2);
+            color: #38bdf8;
+            font-size: 9px;
+            font-weight: 800;
+            padding: 3px 5px;
+            border-radius: 4px;
+            border: 1px solid rgba(6, 182, 212, 0.35);
+            flex-shrink: 0;
+        }
+        .file-title {
+            font-size: 11px;
+            font-weight: 600;
+            color: #f1f5f9;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .file-download-btn {
+            background: rgba(16, 185, 129, 0.2);
+            color: #34d399;
+            border: 1px solid rgba(16, 185, 129, 0.4);
+            padding: 4px 8px;
+            border-radius: 6px;
+            font-size: 10px;
+            font-weight: 700;
+            cursor: pointer;
+            white-space: nowrap;
+            transition: all 0.15s;
+            flex-shrink: 0;
+        }
+        .file-download-btn:hover {
+            background: #10b981;
+            color: #fff;
+        }
+
         .footer-note {
             text-align: center;
             font-size: 10px;
@@ -392,6 +532,18 @@
         </div>
     </div>
 
+    <!-- Master Extension ON / OFF Switch Banner -->
+    <div class="master-switch-card" id="master-switch-card">
+        <div class="master-info">
+            <div class="master-title" id="master-title">⚡ UDM EXTENSION: ON</div>
+            <div class="master-subtitle" id="master-subtitle">Automated download capture enabled</div>
+        </div>
+        <label class="master-toggle">
+            <input type="checkbox" id="toggle-master" checked>
+            <span class="master-slider"></span>
+        </label>
+    </div>
+
     <!-- Detected Media on this Page -->
     <div id="detected-media-container" style="display: none;">
         <div class="section-header">
@@ -399,6 +551,15 @@
             <span id="media-count" class="media-badge-count">0</span>
         </div>
         <div id="media-list" class="media-list"></div>
+    </div>
+
+    <!-- Detected Files & Downloads on this Page -->
+    <div id="detected-files-container" style="display: none; margin-bottom: 12px;">
+        <div class="section-header">
+            <span>Detected Page Downloads & Files</span>
+            <span id="files-count" class="media-badge-count">0</span>
+        </div>
+        <div id="files-list" class="media-list"></div>
     </div>
 
     <!-- Quick action: Capture current page / video -->
