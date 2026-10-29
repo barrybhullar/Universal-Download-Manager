@@ -29,14 +29,17 @@ public:
     std::vector<StreamSegment> get_segments() const;
     bool is_running() const { return is_running_; }
     bool is_paused() const { return is_paused_; }
+    bool is_probing() const { return is_probing_; }
+    void set_probing(bool p) { is_probing_ = p; }
+    int get_last_http_code() const { return last_http_code_.load(); }
     int64_t get_downloaded_size() const { return total_downloaded_.load(); }
     int64_t get_total_size() const;
+    bool probe_remote_file();
 
 private:
     void run();
     void run_ytdlp();
     bool is_streaming_url(const std::string& url, const turbobond::AppSettings& settings) const;
-    bool probe_remote_file();
     void download_segment(int segment_idx, int64_t start, int64_t end, const std::string& iface_name, void*& persistent_curl, int shared_fd);
     int split_largest_segment(int worker_idx);
 

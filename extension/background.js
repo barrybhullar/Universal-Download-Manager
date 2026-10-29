@@ -912,6 +912,9 @@ async function sendDownloadToApp(url, filename = '', sizeBytes = 0, pageUrl = ''
         if (data.id || data.filename) {
             notifyUser('Download Started!', `Added \"${data.filename || filename || 'File'}\" to UDM.`);
             return { success: true, data };
+        } else if (data.fallback_to_browser) {
+            notifyUser('Cloudflare Protected', 'Downloading natively in browser to bypass bot verification.');
+            return { success: false, fallback_to_browser: true, data };
         } else {
             notifyUser('UDM Error', data.error || 'Failed to start download.');
             return { success: false, error: data.error };
