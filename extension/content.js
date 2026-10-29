@@ -1044,11 +1044,27 @@
     });
 
     // 4. Magnet & File Extension Link Click Interceptor
+    document.addEventListener('mousedown', (e) => {
+        if (e.altKey) {
+            const link = e.target.closest('a');
+            if (link && link.href) {
+                chrome.runtime.sendMessage({ action: 'bypassUrl', url: link.href });
+            }
+        }
+    }, true);
+
     document.addEventListener('click', (e) => {
         const link = e.target.closest('a');
         if (!link || !link.href) return;
 
         const href = link.href;
+
+        // Holding Alt / Option key bypasses UDM to download natively in the browser!
+        if (e.altKey) {
+            chrome.runtime.sendMessage({ action: 'bypassUrl', url: href });
+            showNotificationToast('⚡ Bypassing UDM: Downloading in browser (Alt key held)');
+            return;
+        }
 
         // Magnet Link click capture
         if (href.startsWith('magnet:?xt=')) {

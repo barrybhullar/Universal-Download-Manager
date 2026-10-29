@@ -69,6 +69,10 @@ public:
     bool is_own_download_file(const std::string& id, const std::string& filepath) const;
     static std::string url_decode(const std::string& str);
 
+    void add_bypassed_url(const std::string& url);
+    bool is_url_bypassed(const std::string& url) const;
+    std::vector<std::string> get_bypassed_urls() const;
+
     AppSettings get_settings();
     void save_settings(const AppSettings& settings);
 
@@ -85,6 +89,7 @@ private:
     std::vector<NetworkAdapter> adapters_;
     std::unordered_map<std::string, std::shared_ptr<DownloadTask>> tasks_;
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> recent_urls_;
+    std::unordered_map<std::string, std::chrono::steady_clock::time_point> bypassed_urls_;
     mutable std::recursive_mutex mutex_;
     ProgressCallback global_callback_;
     NewDownloadRequestCallback new_download_request_cb_;

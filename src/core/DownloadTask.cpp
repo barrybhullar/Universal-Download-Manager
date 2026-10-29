@@ -416,8 +416,23 @@ bool DownloadTask::probe_remote_file() {
         headers = curl_slist_append(headers, "Sec-Fetch-Site: cross-site");
         headers = curl_slist_append(headers, "Sec-Fetch-Dest: empty");
         headers = curl_slist_append(headers, "Accept: */*");
-        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    } else {
+        headers = curl_slist_append(headers, "Sec-CH-UA: \"Chromium\";v=\"130\", \"Google Chrome\";v=\"130\", \"Not?A_Brand\";v=\"99\"");
+        headers = curl_slist_append(headers, "Sec-CH-UA-Mobile: ?0");
+#ifdef _WIN32
+        headers = curl_slist_append(headers, "Sec-CH-UA-Platform: \"Windows\"");
+#else
+        headers = curl_slist_append(headers, "Sec-CH-UA-Platform: \"macOS\"");
+#endif
+        headers = curl_slist_append(headers, "Upgrade-Insecure-Requests: 1");
+        headers = curl_slist_append(headers, "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8");
+        headers = curl_slist_append(headers, "Accept-Language: en-US,en;q=0.9");
+        headers = curl_slist_append(headers, "Sec-Fetch-Site: same-site");
+        headers = curl_slist_append(headers, "Sec-Fetch-Mode: navigate");
+        headers = curl_slist_append(headers, "Sec-Fetch-Dest: document");
+        headers = curl_slist_append(headers, "Sec-Fetch-User: ?1");
     }
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
 
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 4L);
@@ -440,9 +455,11 @@ bool DownloadTask::probe_remote_file() {
     CURLcode res = curl_easy_perform(curl);
     long response_code = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
+    last_http_code_ = static_cast<int>(response_code);
 
     if (headers) {
         curl_slist_free_all(headers);
+        headers = nullptr;
     }
 
     if ((!is_running_ && !is_probing_) || is_paused_) {
@@ -450,14 +467,51 @@ bool DownloadTask::probe_remote_file() {
         return false;
     }
 
-    if (response_code >= 400 || res != CURLE_OK) {
+    bool probe_ok = false;
+    if (res == CURLE_OK && (response_code == 200 || response_code == 206)) {
+        probe_ok = true;
+    } else if (!is_streaming_server && (is_running_ || is_probing_) && !is_paused_) {
+        // Fallback: test with Range: bytes=0-0 GET request if HEAD failed, returned 403 or 405
+        struct curl_slist* get_headers = nullptr;
+        get_headers = curl_slist_append(get_headers, "Sec-CH-UA: \"Chromium\";v=\"130\", \"Google Chrome\";v=\"130\", \"Not?A_Brand\";v=\"99\"");
+        get_headers = curl_slist_append(get_headers, "Sec-CH-UA-Mobile: ?0");
+#ifdef _WIN32
+        get_headers = curl_slist_append(get_headers, "Sec-CH-UA-Platform: \"Windows\"");
+#else
+        get_headers = curl_slist_append(get_headers, "Sec-CH-UA-Platform: \"macOS\"");
+#endif
+        get_headers = curl_slist_append(get_headers, "Upgrade-Insecure-Requests: 1");
+        get_headers = curl_slist_append(get_headers, "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8");
+        get_headers = curl_slist_append(get_headers, "Accept-Language: en-US,en;q=0.9");
+        get_headers = curl_slist_append(get_headers, "Sec-Fetch-Site: same-site");
+        get_headers = curl_slist_append(get_headers, "Sec-Fetch-Mode: navigate");
+        get_headers = curl_slist_append(get_headers, "Sec-Fetch-Dest: document");
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, get_headers);
+
+        curl_easy_setopt(curl, CURLOPT_NOBODY, 0L);
+        curl_easy_setopt(curl, CURLOPT_RANGE, "0-0");
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, +[](void*, size_t s, size_t n, void*) -> size_t { return s * n; });
+        res = curl_easy_perform(curl);
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
+        last_http_code_ = static_cast<int>(response_code);
+        if (get_headers) curl_slist_free_all(get_headers);
+
+        if (res == CURLE_OK && (response_code == 206 || response_code == 200)) {
+            probe_ok = true;
+        }
+    }
+
+    if (!probe_ok) {
         probe.total_size = 0;
         {
             std::lock_guard<std::mutex> lock(record_mutex_);
             record_.total_size = 0;
+            if (response_code == 403 || response_code == 401) {
+                record_.error_message = "HTTP " + std::to_string(response_code) + " Forbidden (Cloudflare verification or authentication required)";
+            }
         }
         supports_ranges_ = false;
-    } else if (response_code == 200 || response_code == 206) {
+    } else {
         {
             std::lock_guard<std::mutex> lock(record_mutex_);
             if (probe.total_size > 0) {
@@ -471,24 +525,6 @@ bool DownloadTask::probe_remote_file() {
             }
         }
         supports_ranges_ = (response_code == 206) || probe.supports_ranges;
-    } else if (!is_streaming_server && (is_running_ || is_probing_) && !is_paused_) {
-        // Fallback: test with Range: bytes=0-0 GET request if HEAD failed or 405
-        curl_easy_setopt(curl, CURLOPT_NOBODY, 0L);
-        curl_easy_setopt(curl, CURLOPT_RANGE, "0-0");
-        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, +[](void*, size_t s, size_t n, void*) -> size_t { return s * n; });
-        res = curl_easy_perform(curl);
-        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
-        if (res == CURLE_OK && (response_code == 206 || response_code == 200)) {
-            supports_ranges_ = (response_code == 206);
-            std::lock_guard<std::mutex> lock(record_mutex_);
-            if (probe.total_size > 0) {
-                record_.total_size = probe.total_size;
-            } else if (response_code == 200) {
-                curl_off_t cl = 0;
-                curl_easy_getinfo(curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &cl);
-                if (cl > 0) record_.total_size = cl;
-            }
-        }
     }
 
     // Check if server provided real filename via Content-Disposition header
@@ -533,6 +569,22 @@ void DownloadTask::run() {
         if (record_.total_size <= 0) {
             probe_remote_file();
             if (!is_running_ || is_paused_) {
+                return;
+            }
+            if (last_http_code_ == 403 || last_http_code_ == 401) {
+                {
+                    std::lock_guard<std::mutex> lock(record_mutex_);
+                    record_.status = "error";
+                    record_.error_message = "HTTP " + std::to_string(last_http_code_.load()) + " Forbidden (Cloudflare verification or login required)";
+                    record_.speed_bps = 0;
+                }
+                if (db_) {
+                    db_->update_progress(record_.id, 0, record_.total_size, record_.progress, 0, "error");
+                }
+                if (progress_callback_) {
+                    progress_callback_(record_, get_segments());
+                }
+                is_running_ = false;
                 return;
             }
             // Persist the discovered total_size to DB so UI shows correct size
@@ -899,6 +951,24 @@ void DownloadTask::run() {
 
             if (progress_callback_) {
                 progress_callback_(record_, get_segments());
+            }
+
+            // Fatal auth failure detection (HTTP 403 / 401 Forbidden)
+            if (fatal_auth_errors_.load() >= 3 && current == 0) {
+                {
+                    std::lock_guard<std::mutex> lock(record_mutex_);
+                    record_.status = "error";
+                    record_.error_message = "HTTP 403 Forbidden: Cloudflare verification or authentication required";
+                    record_.speed_bps = 0;
+                }
+                if (db_) {
+                    db_->update_progress(record_.id, 0, record_.total_size, record_.progress, 0, "error");
+                }
+                if (progress_callback_) {
+                    progress_callback_(record_, get_segments());
+                }
+                is_running_ = false;
+                break;
             }
 
             // If 0 bytes have been downloaded and no workers are running, transfer failed
@@ -1506,8 +1576,24 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
         http_headers = curl_slist_append(http_headers, "Sec-Fetch-Mode: cors");
         http_headers = curl_slist_append(http_headers, "Sec-Fetch-Site: cross-site");
         http_headers = curl_slist_append(http_headers, "Sec-Fetch-Dest: video");
-        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, http_headers);
+        http_headers = curl_slist_append(http_headers, "Accept: */*");
+    } else {
+        http_headers = curl_slist_append(http_headers, "Sec-CH-UA: \"Chromium\";v=\"130\", \"Google Chrome\";v=\"130\", \"Not?A_Brand\";v=\"99\"");
+        http_headers = curl_slist_append(http_headers, "Sec-CH-UA-Mobile: ?0");
+#ifdef _WIN32
+        http_headers = curl_slist_append(http_headers, "Sec-CH-UA-Platform: \"Windows\"");
+#else
+        http_headers = curl_slist_append(http_headers, "Sec-CH-UA-Platform: \"macOS\"");
+#endif
+        http_headers = curl_slist_append(http_headers, "Upgrade-Insecure-Requests: 1");
+        http_headers = curl_slist_append(http_headers, "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8");
+        http_headers = curl_slist_append(http_headers, "Accept-Language: en-US,en;q=0.9");
+        http_headers = curl_slist_append(http_headers, "Sec-Fetch-Site: same-site");
+        http_headers = curl_slist_append(http_headers, "Sec-Fetch-Mode: navigate");
+        http_headers = curl_slist_append(http_headers, "Sec-Fetch-Dest: document");
+        http_headers = curl_slist_append(http_headers, "Sec-Fetch-User: ?1");
     }
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, http_headers);
     if (supports_ranges_ && record_.total_size > 0 && end >= start) {
         std::string range_str = std::to_string(start) + "-" + std::to_string(end);
         curl_easy_setopt(curl, CURLOPT_RANGE, range_str.c_str());
@@ -1561,6 +1647,9 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
     long http_code = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
     bool http_failed = (http_code >= 400);
+    if (http_code == 403 || http_code == 401) {
+        fatal_auth_errors_.fetch_add(1);
+    }
 
     int64_t seg_cap = 0;
     int64_t dl_bytes = 0;
@@ -1596,6 +1685,8 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
                 segments_[segment_idx].status = "paused";
             } else if (segment_succeeded) {
                 segments_[segment_idx].status = "done";
+            } else if (fatal_auth_errors_.load() >= 3 && total_downloaded_.load() == 0) {
+                segments_[segment_idx].status = "error";
             } else {
                 segments_[segment_idx].status = "waiting";
             }

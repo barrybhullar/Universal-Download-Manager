@@ -195,3 +195,27 @@
      - Require minimum dimensions (`rect.width >= 160 && rect.height >= 90`) to prevent attaching to tiny tracking beacons, thumbnails, or invisible background audio elements.
   4. Dismiss Handling:
      - Closing the widget hides the singleton bar and marks the active media element as dismissed.
+
+### ADR-017: Multi-Origin Cookie Aggregation, Browser Headers, and Cloudflare Fallback Bypass
+- **Date**: 2026-10-29
+- **Status**: Accepted & Implemented
+- **Context**:
+  - Downloads from Cloudflare-protected domains (e.g. `gdc.sonniss.com` / `downloads.sonniss.com`) succeeded in the native browser after solving Turnstile, but stalled at `0.000 MB (0.00%)` with `Receiving data...` in UDM.
+  - Root causes:
+    1. Cross-subdomain cookie omission: `chrome.cookies.getAll({ url })` for `downloads.sonniss.com` failed to include `cf_clearance` set on `gdc.sonniss.com` or root `.sonniss.com`.
+    2. Missing Referrer: `referrer-policy: same-origin` caused `downloadItem.referrer` to be empty, so no referer was passed to UDM.
+    3. Missing Browser Client Hints: `curl` sent bare HTTP headers without `Sec-CH-UA`, `Sec-Fetch-*`, `Accept-Language`, triggering Cloudflare WAF bot blocks (HTTP 403).
+    4. Infinite Segment Retry: `download_segment` marked 403 responses as `waiting`, entering an infinite loop with 0 KB/s without reporting an error.
+    5. Premature Native Cancellation: `onDeterminingFilename` cancelled Chrome's working download without verifying UDM's ability to complete it.
+- **Decision**:
+  1. Multi-Origin Cookie Aggregation:
+     - Implement `getComprehensiveCookies(downloadUrl, referrerUrl)` in `background.js` querying direct URL, referrer/active tab URL, and root domain.
+  2. Tab Referrer Fallback:
+     - If `downloadItem.referrer` is empty, fallback to active tab URL where the user completed the challenge.
+  3. Browser Client Hints & Range GET Probe:
+     - Send standard Chrome browser headers (`Sec-CH-UA`, `Sec-Fetch-*`, `Accept`, `Accept-Language`) in `probe_remote_file()` and `download_segment()`.
+     - Automatically fallback from `HEAD` to `Range: bytes=0-0` GET if CDNs reject `HEAD` with 403/405.
+  4. Fatal Error Detection & Native Browser Fallback:
+     - Break worker loop on repeated HTTP 403/401 errors and mark status as `error`.
+     - In `PopoutDownloader.mm`, display "Download in Browser" button upon 403/auth error, allowing 1-click native browser download.
+     - In `content.js`, add `Alt` key click bypass allowing direct native browser downloads.

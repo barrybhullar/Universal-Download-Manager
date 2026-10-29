@@ -258,3 +258,24 @@
   * Build DMG (`make dmg`).
   * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
   * Codesign check and user verification.
+
+## Phase 17: Multi-Origin Cookie Aggregation, Browser Headers, and Cloudflare Fallback Bypass
+- [x] In `extension/background.js`:
+  * Implement `getComprehensiveCookies(downloadUrl, referrerUrl)`: query direct URL, active tab / referrer URL, and root domain to ensure `cf_clearance` and session tokens are captured.
+  * In `onDeterminingFilename`: if `downloadItem.referrer` is empty, fallback to active tab URL (`tab.url`).
+  * Pass full merged cookies, active tab referer, and browser user agent to UDM.
+  * Support browser-native download bypass endpoint and `bypassedUrls` map.
+- [x] In `extension/content.js`:
+  * Add `Alt` key bypass listener: holding `Alt` when clicking any link lets the native browser handle the download without UDM interception.
+- [x] In `src/core/DownloadTask.cpp`:
+  * Inject standard modern browser headers (`Sec-CH-UA`, `Sec-Fetch-*`, `Accept`, `Accept-Language`, `Upgrade-Insecure-Requests`) into all `probe_remote_file()` and `download_segment()` requests.
+  * Fallback from `HEAD` to `Range: bytes=0-0` GET if probe receives 403 or 405.
+  * Detect fatal HTTP 403/401 errors: break worker retry loop after repeated auth rejections and set task status to `error` with detailed message.
+- [x] In `src/ui/PopoutDownloader.mm`:
+  * When download fails with HTTP 403 / Cloudflare Challenge, display clear status message and "Download in Browser" button.
+- [x] Verification Cascade:
+  * Run test suite (`make test`).
+  * Run clean build (`make clean && make all`).
+  * Build DMG (`make dmg`).
+  * Reinstall to `/Applications/Universal Download Manager.app` (`make install`).
+  * Codesign check and user verification.

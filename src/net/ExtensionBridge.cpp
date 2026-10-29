@@ -194,15 +194,42 @@ void ExtensionBridge::handle_client(int client_fd) {
 
     if (path == "/health" || path == "/settings" || path == "/info" || path == "/status") {
         auto settings = orchestrator_->get_settings();
+        auto bypassed = orchestrator_->get_bypassed_urls();
         std::ostringstream json;
         json << "{"
              << "\"status\":\"ok\","
              << "\"app\":\"Universal Download Manager\","
              << "\"short_name\":\"UDM\","
              << "\"version\":\"2.0\","
-             << "\"capture_file_types\":\"" << settings.capture_file_types << "\""
-             << "}";
+             << "\"capture_file_types\":\"" << settings.capture_file_types << "\","
+             << "\"bypassed_urls\":[";
+        for (size_t i = 0; i < bypassed.size(); ++i) {
+            json << "\"" << bypassed[i] << "\"";
+            if (i + 1 < bypassed.size()) json << ",";
+        }
+        json << "]}";
         response_body = json.str();
+    } else if (path == "/bypass-url" && method == "POST") {
+        size_t body_pos = request.find("\r\n\r\n");
+        std::string body = (body_pos != std::string::npos) ? request.substr(body_pos + 4) : "";
+        std::string url = extract_json_val(body, "url");
+        if (!url.empty()) {
+            orchestrator_->add_bypassed_url(url);
+            response_body = "{\"success\":true}";
+        } else {
+            status_line = "HTTP/1.1 400 Bad Request";
+            response_body = "{\"error\":\"Missing url\"}";
+        }
+    } else if (path.rfind("/is-bypassed", 0) == 0 && method == "GET") {
+        size_t q = path.find("url=");
+        std::string url = (q != std::string::npos) ? path.substr(q + 4) : "";
+        if (!url.empty()) {
+            url = Orchestrator::url_decode(url);
+            bool is_bypassed = orchestrator_->is_url_bypassed(url);
+            response_body = std::string("{\"bypassed\":") + (is_bypassed ? "true" : "false") + "}";
+        } else {
+            response_body = "{\"bypassed\":false}";
+        }
     } else if (path == "/downloads" && method == "GET") {
         auto dls = orchestrator_->get_all_downloads();
         std::ostringstream json;

@@ -54,6 +54,8 @@ private:
     std::atomic<int64_t> total_downloaded_{0};
     std::atomic<pid_t> ytdlp_pid_{0};
     std::atomic<bool> segments_dirty_{false};
+    std::atomic<int> fatal_auth_errors_{0};
+    std::atomic<int> last_http_code_{0};
 
     std::vector<StreamSegment> segments_;
     mutable std::mutex segments_mutex_;

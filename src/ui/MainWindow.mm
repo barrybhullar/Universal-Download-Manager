@@ -740,6 +740,7 @@
     [menu addItemWithTitle:@"Resume Download" action:@selector(onResumeContext) keyEquivalent:@""];
     [menu addItemWithTitle:@"Pause Download" action:@selector(onPauseContext) keyEquivalent:@""];
     [menu addItemWithTitle:@"Restart / Redownload" action:@selector(onRestartContext) keyEquivalent:@""];
+    [menu addItemWithTitle:@"Download in Browser" action:@selector(onDownloadInBrowserContext) keyEquivalent:@""];
     [menu addItem:[NSMenuItem separatorItem]];
     [menu addItemWithTitle:@"Copy Download URL" action:@selector(onCopyUrlContext) keyEquivalent:@""];
     [menu addItemWithTitle:@"Copy File Path" action:@selector(onCopyPathContext) keyEquivalent:@""];
@@ -1737,6 +1738,20 @@
     if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
         _orchestrator->restart_download(_displayedDownloads[row].id);
         [self refreshDownloads];
+    }
+}
+
+- (void)onDownloadInBrowserContext {
+    NSInteger row = _tableView.clickedRow >= 0 ? _tableView.clickedRow : _tableView.selectedRow;
+    if (row >= 0 && row < static_cast<NSInteger>(_displayedDownloads.size())) {
+        std::string source_url = _displayedDownloads[row].source_url;
+        if (!source_url.empty()) {
+            _orchestrator->add_bypassed_url(source_url);
+            NSString* u = [NSString stringWithUTF8String:source_url.c_str()];
+            [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:u]];
+            _orchestrator->delete_download(_displayedDownloads[row].id, false);
+            [self refreshDownloads];
+        }
     }
 }
 

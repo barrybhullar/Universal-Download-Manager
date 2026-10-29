@@ -739,4 +739,47 @@ void Orchestrator::save_settings(const AppSettings& settings) {
     ensure_category_folders(settings.default_download_dir);
 }
 
+void Orchestrator::add_bypassed_url(const std::string& url) {
+    if (url.empty()) return;
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    auto now = std::chrono::steady_clock::now();
+    bypassed_urls_[url] = now;
+    std::string clean = url.substr(0, url.find_first_of("?#"));
+    if (!clean.empty() && clean != url) {
+        bypassed_urls_[clean] = now;
+    }
+}
+
+bool Orchestrator::is_url_bypassed(const std::string& url) const {
+    if (url.empty()) return false;
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    auto now = std::chrono::steady_clock::now();
+    auto it = bypassed_urls_.find(url);
+    if (it != bypassed_urls_.end()) {
+        if (std::chrono::duration_cast<std::chrono::seconds>(now - it->second).count() < 60) {
+            return true;
+        }
+    }
+    std::string clean = url.substr(0, url.find_first_of("?#"));
+    auto it2 = bypassed_urls_.find(clean);
+    if (it2 != bypassed_urls_.end()) {
+        if (std::chrono::duration_cast<std::chrono::seconds>(now - it2->second).count() < 60) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<std::string> Orchestrator::get_bypassed_urls() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    auto now = std::chrono::steady_clock::now();
+    std::vector<std::string> res;
+    for (const auto& [u, t] : bypassed_urls_) {
+        if (std::chrono::duration_cast<std::chrono::seconds>(now - t).count() < 60) {
+            res.push_back(u);
+        }
+    }
+    return res;
+}
+
 } // namespace turbobond

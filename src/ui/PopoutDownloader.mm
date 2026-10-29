@@ -117,6 +117,7 @@
     IDMProgressBarView* _progressBar;
     NSButton* _detailsBtn;
     NSButton* _openFolderBtn;
+    NSButton* _browserDownloadBtn;
     NSButton* _pauseBtn;
     NSButton* _cancelBtn;
 
@@ -230,6 +231,15 @@
     _openFolderBtn.hidden = YES;
     _openFolderBtn.toolTip = @"Reveal downloaded file in Finder";
     [tabViewContent addSubview:_openFolderBtn];
+
+    _browserDownloadBtn = [[NSButton alloc] initWithFrame:NSMakeRect(186, 4, 168, 24)];
+    _browserDownloadBtn.title = @"Download in Browser";
+    _browserDownloadBtn.bezelStyle = NSBezelStyleRounded;
+    _browserDownloadBtn.target = self;
+    _browserDownloadBtn.action = @selector(onBrowserDownloadClicked);
+    _browserDownloadBtn.hidden = YES;
+    _browserDownloadBtn.toolTip = @"Bypass UDM and download natively in browser to pass Cloudflare or login challenges";
+    [tabViewContent addSubview:_browserDownloadBtn];
 
     _pauseBtn = [[NSButton alloc] initWithFrame:NSMakeRect(360, 4, 80, 24)];
     _pauseBtn.title = @"Pause";
@@ -452,6 +462,7 @@
         _pauseBtn.enabled = YES;
         _cancelBtn.title = @"Cancel";
         _openFolderBtn.hidden = YES;
+        _browserDownloadBtn.hidden = YES;
     } else if (target->status == "completed") {
         _statusLabel.stringValue = @"Complete";
         _statusLabel.textColor = [NSColor systemGreenColor];
@@ -459,13 +470,21 @@
         _pauseBtn.enabled = YES;
         _cancelBtn.title = @"Close";
         _openFolderBtn.hidden = NO;
+        _browserDownloadBtn.hidden = YES;
     } else if (target->status == "error") {
-        _statusLabel.stringValue = @"Error (Failed / Unreachable)";
+        if (target->error_message.find("403") != std::string::npos || target->error_message.find("Cloudflare") != std::string::npos) {
+            _statusLabel.stringValue = @"Cloudflare / Auth Required (HTTP 403)";
+        } else if (!target->error_message.empty()) {
+            _statusLabel.stringValue = [NSString stringWithFormat:@"Error: %@", [NSString stringWithUTF8String:target->error_message.c_str()]];
+        } else {
+            _statusLabel.stringValue = @"Error (Failed / Unreachable)";
+        }
         _statusLabel.textColor = [NSColor systemRedColor];
         _pauseBtn.title = @"Retry";
         _pauseBtn.enabled = YES;
         _cancelBtn.title = @"Close";
         _openFolderBtn.hidden = YES;
+        _browserDownloadBtn.hidden = NO;
     } else {
         _statusLabel.stringValue = @"Paused";
         _statusLabel.textColor = [NSColor secondaryLabelColor];
@@ -473,6 +492,7 @@
         _pauseBtn.enabled = YES;
         _cancelBtn.title = @"Close";
         _openFolderBtn.hidden = YES;
+        _browserDownloadBtn.hidden = YES;
     }
 
     double t_mb = static_cast<double>(target->total_size) / (1024.0 * 1024.0);
@@ -500,6 +520,36 @@
     _connBar.segments = _currentSegments;
     [_connBar setNeedsDisplay:YES];
     [_streamsTable reloadData];
+}
+
+- (void)onBrowserDownloadClicked {
+    if (!_orchestrator) return;
+    auto dls = _orchestrator->get_all_downloads();
+    std::string source_url;
+    for (const auto& dl : dls) {
+        if (dl.id == _downloadId) {
+            source_url = dl.source_url;
+            break;
+        }
+    }
+    if (source_url.empty()) return;
+
+    // 1. Add URL to bypassed list in orchestrator
+    _orchestrator->add_bypassed_url(source_url);
+
+    // 2. Open the download in default browser
+    NSString* urlStr = [NSString stringWithUTF8String:source_url.c_str()];
+    [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:urlStr]];
+
+    // 3. Remove failed UDM task
+    _orchestrator->delete_download(_downloadId, false);
+
+    // 4. Invalidate timer and close window
+    if (_timer) {
+        [_timer invalidate];
+        _timer = nil;
+    }
+    [self close];
 }
 
 - (void)onOpenFolderClicked {

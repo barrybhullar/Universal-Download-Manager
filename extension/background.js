@@ -183,6 +183,11 @@ chrome.runtime.onInstalled.addListener(() => {
 
 // Handle Context Menu clicks
 chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
+    if (req.action === 'bypassUrl' || req.action === 'bypassDownload') {
+        if (req.url) recordBypassedUrl(req.url);
+        sendResponse({ bypassed: true });
+        return true;
+    }
     if (req.action === 'sendDownload') {
         sendDownloadToApp(req.url, req.filename || '', req.sizeBytes || 0, req.pageUrl || '').then(res => sendResponse(res));
         return true;
@@ -452,9 +457,91 @@ const activeUdmUrls = new Map();
 
 const DEFAULT_CAPTURE_EXTS = 'EXE ZIP RAR 7Z DMG ISO TAR GZ PKG BIN APK MSI PDF DOC DOCX XLS XLSX PPT PPTX TORRENT MKV MP4 AVI MOV WEBM FLV M4V MP3 FLAC WAV AAC OGG M4A';
 
+// Bypassed URLs (users holding Alt key or clicking 'Download in Browser')
+const bypassedUrls = new Map();
+
+function recordBypassedUrl(url) {
+    if (!url) return;
+    const now = Date.now();
+    bypassedUrls.set(url, now);
+    const clean = url.split('?')[0].split('#')[0];
+    if (clean && clean !== url) bypassedUrls.set(clean, now);
+
+    // Sync with UDM backend if running
+    fetch(`${UDM_API}/bypass-url`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url })
+    }).catch(() => {});
+}
+
+function isBypassed(url) {
+    if (!url) return false;
+    const now = Date.now();
+    for (const [u, ts] of bypassedUrls.entries()) {
+        if (now - ts > 60000) bypassedUrls.delete(u);
+        else if (u === url || url.startsWith(u) || u.startsWith(url)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Comprehensive multi-origin and domain cookie collector
+async function getComprehensiveCookies(downloadUrl, referrerUrl) {
+    const cookieMap = new Map();
+    const queries = [];
+
+    if (downloadUrl) queries.push({ url: downloadUrl });
+    if (referrerUrl) queries.push({ url: referrerUrl });
+
+    // Extract root domains & hostnames
+    const hosts = [];
+    try {
+        if (downloadUrl) hosts.push(new URL(downloadUrl).hostname);
+    } catch (_) {}
+    try {
+        if (referrerUrl) hosts.push(new URL(referrerUrl).hostname);
+    } catch (_) {}
+
+    for (const host of hosts) {
+        queries.push({ domain: host });
+        queries.push({ domain: '.' + host });
+        const parts = host.split('.');
+        if (parts.length >= 2) {
+            const root = parts.slice(-2).join('.');
+            queries.push({ domain: root });
+            queries.push({ domain: '.' + root });
+        }
+    }
+
+    for (const q of queries) {
+        try {
+            const list = await chrome.cookies.getAll(q);
+            if (list && list.length > 0) {
+                for (const c of list) {
+                    if (c && c.name && c.value !== undefined) {
+                        cookieMap.set(c.name, c.value);
+                    }
+                }
+            }
+        } catch (_) {}
+    }
+
+    if (cookieMap.size === 0) return '';
+    return Array.from(cookieMap.entries()).map(([k, v]) => `${k}=${v}`).join('; ');
+}
+
 // Helper to determine if a downloadItem matches UDM capture criteria
 function shouldCaptureDownload(downloadItem, autoCapture, captureFileTypes) {
     if (!downloadItem) return false;
+
+    // 0. Check if user bypassed this download (Alt key held or Download in Browser clicked)
+    const url = downloadItem.finalUrl || downloadItem.url || '';
+    if (isBypassed(url)) {
+        console.log('[UDM] Bypassing UDM interception for URL (user requested browser download):', url);
+        return false;
+    }
 
     // 1. Strictly ignore completed, interrupted, or errored items
     if (downloadItem.state && downloadItem.state !== 'in_progress') {
@@ -618,16 +705,21 @@ if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
 
                 const sizeBytes = downloadItem.fileSize || downloadItem.totalBytes || downloadItem.sizeBytes || (cached ? cached.contentLength : 0);
 
-                // Fetch browser cookies for authenticated downloads (Google Sheets, Drive, Dropbox, etc.)
-                let cookies = '';
-                try {
-                    const cookieList = await chrome.cookies.getAll({ url });
-                    if (cookieList && cookieList.length > 0) {
-                        cookies = cookieList.map(c => `${c.name}=${c.value}`).join('; ');
-                    }
-                } catch (_) {}
+                // Fallback effective referrer to active tab URL if downloadItem.referrer is empty
+                let effectiveReferrer = downloadItem.referrer || '';
+                if (!effectiveReferrer) {
+                    try {
+                        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+                        if (tabs && tabs[0] && tabs[0].url && tabs[0].url.startsWith('http')) {
+                            effectiveReferrer = tabs[0].url;
+                        }
+                    } catch (_) {}
+                }
 
-                await sendDownloadToApp(url, origFn, sizeBytes, downloadItem.referrer || url.split('?')[0], cookies, navigator.userAgent, downloadItem.referrer || '');
+                // Fetch comprehensive browser cookies across download domain, referrer, and parent domain
+                const cookies = await getComprehensiveCookies(url, effectiveReferrer);
+
+                await sendDownloadToApp(url, origFn, sizeBytes, effectiveReferrer || url.split('?')[0], cookies, navigator.userAgent, effectiveReferrer);
             } catch (err) {
                 console.warn('[UDM] Error during onDeterminingFilename:', err);
                 try { suggest(); } catch (_) {}
@@ -692,15 +784,20 @@ chrome.downloads.onCreated.addListener(async (downloadItem) => {
 
         const sizeBytes = downloadItem.fileSize || downloadItem.totalBytes || downloadItem.sizeBytes || (cached ? cached.contentLength : 0);
 
-        let cookies = '';
-        try {
-            const cookieList = await chrome.cookies.getAll({ url });
-            if (cookieList && cookieList.length > 0) {
-                cookies = cookieList.map(c => `${c.name}=${c.value}`).join('; ');
-            }
-        } catch (_) {}
+        // Fallback effective referrer to active tab URL if downloadItem.referrer is empty
+        let effectiveReferrer = downloadItem.referrer || '';
+        if (!effectiveReferrer) {
+            try {
+                const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+                if (tabs && tabs[0] && tabs[0].url && tabs[0].url.startsWith('http')) {
+                    effectiveReferrer = tabs[0].url;
+                }
+            } catch (_) {}
+        }
 
-        await sendDownloadToApp(url, origFn, sizeBytes, downloadItem.referrer || url.split('?')[0], cookies, navigator.userAgent, downloadItem.referrer || '');
+        const cookies = await getComprehensiveCookies(url, effectiveReferrer);
+
+        await sendDownloadToApp(url, origFn, sizeBytes, effectiveReferrer || url.split('?')[0], cookies, navigator.userAgent, effectiveReferrer);
     }
 });
 
@@ -716,13 +813,10 @@ async function sendDownloadToApp(url, filename = '', sizeBytes = 0, pageUrl = ''
     const now = Date.now();
     activeUdmUrls.set(url, now);
 
-    // If cookies were not supplied, attempt to fetch them
+    // If cookies were not supplied, attempt to fetch comprehensive cookies
     if (!cookies) {
         try {
-            const cookieList = await chrome.cookies.getAll({ url });
-            if (cookieList && cookieList.length > 0) {
-                cookies = cookieList.map(c => `${c.name}=${c.value}`).join('; ');
-            }
+            cookies = await getComprehensiveCookies(url, referer || pageUrl);
         } catch (_) {}
     }
     if (!userAgent) userAgent = navigator.userAgent;
@@ -806,6 +900,12 @@ async function checkAppHealth() {
         );
         if (isOk && data.capture_file_types) {
             chrome.storage.local.set({ capture_file_types: data.capture_file_types });
+        }
+        if (isOk && data.bypassed_urls && Array.isArray(data.bypassed_urls)) {
+            const now = Date.now();
+            for (const u of data.bypassed_urls) {
+                bypassedUrls.set(u, now);
+            }
         }
         return isOk;
     } catch (_) { return false; }

@@ -30,6 +30,7 @@ struct DownloadRecord {
     int64_t speed_bps{0};
     std::string eta{"--:--:--"};
     std::string created_at;
+    std::string error_message{""};
 };
 
 struct AppSettings {
