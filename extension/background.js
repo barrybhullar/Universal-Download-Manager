@@ -533,13 +533,38 @@ function isBypassed(url) {
 async function getComprehensiveCookies(downloadUrl, referrerUrl) {
     const cookieMap = new Map();
 
+    const GOOGLE_AUTH_NAMES = new Set([
+        'OSID', '__Secure-OSID',
+        'SID', 'HSID', 'SSID', 'APISID', 'SAPISID',
+        '__Secure-1PSID', '__Secure-3PSID',
+        '__Secure-1PAPISID', '__Secure-3PAPISID',
+        '__Secure-1PSIDTS', '__Secure-3PSIDTS',
+        '__Secure-1PSIDCC', '__Secure-3PSIDCC',
+        'SIDCC', 'ACCOUNT_CHOOSER', 'DRIVE_STREAM', 'COMPASS',
+        'SACSID', 'CSID', '__Host-GAPS'
+    ]);
+
+    const isGoogleRelated = (urlStr) => {
+        if (!urlStr) return false;
+        try {
+            const h = new URL(urlStr).hostname.toLowerCase();
+            return h.includes('google.com') || h.includes('googleusercontent.com');
+        } catch (_) {
+            return false;
+        }
+    };
+
+    const isGoogle = isGoogleRelated(downloadUrl) || isGoogleRelated(referrerUrl);
+
     // 1. Direct queries for download URL and referrer URL (highest priority)
     if (downloadUrl) {
         try {
             const list = await chrome.cookies.getAll({ url: downloadUrl });
             for (const c of list || []) {
                 if (c && c.name && c.value !== undefined) {
-                    cookieMap.set(c.name, c.value);
+                    if (!isGoogle || GOOGLE_AUTH_NAMES.has(c.name) || c.name.startsWith('__Secure-') || c.name.includes('SID') || c.name.includes('OSID')) {
+                        cookieMap.set(c.name, c.value);
+                    }
                 }
             }
         } catch (_) {}
@@ -551,7 +576,9 @@ async function getComprehensiveCookies(downloadUrl, referrerUrl) {
             for (const c of list || []) {
                 if (c && c.name && c.value !== undefined) {
                     if (!cookieMap.has(c.name)) {
-                        cookieMap.set(c.name, c.value);
+                        if (!isGoogle || GOOGLE_AUTH_NAMES.has(c.name) || c.name.startsWith('__Secure-') || c.name.includes('SID') || c.name.includes('OSID')) {
+                            cookieMap.set(c.name, c.value);
+                        }
                     }
                 }
             }
@@ -575,7 +602,9 @@ async function getComprehensiveCookies(downloadUrl, referrerUrl) {
             const list = await chrome.cookies.getAll({ domain: cleanHost });
             for (const c of list || []) {
                 if (c && c.name && c.value !== undefined && !cookieMap.has(c.name)) {
-                    cookieMap.set(c.name, c.value);
+                    if (!isGoogle || GOOGLE_AUTH_NAMES.has(c.name) || c.name.startsWith('__Secure-') || c.name.includes('SID') || c.name.includes('OSID')) {
+                        cookieMap.set(c.name, c.value);
+                    }
                 }
             }
         } catch (_) {}
@@ -587,43 +616,46 @@ async function getComprehensiveCookies(downloadUrl, referrerUrl) {
                 const list = await chrome.cookies.getAll({ domain: parentDomain });
                 for (const c of list || []) {
                     if (c && c.name && c.value !== undefined && !cookieMap.has(c.name)) {
-                        cookieMap.set(c.name, c.value);
-                    }
-                }
-            } catch (_) {}
-        }
-
-        if (parts.length >= 2) {
-            const rootDomain = parts.slice(-2).join('.');
-            try {
-                const list = await chrome.cookies.getAll({ domain: rootDomain });
-                for (const c of list || []) {
-                    if (c && c.name && c.value !== undefined && !cookieMap.has(c.name)) {
-                        cookieMap.set(c.name, c.value);
+                        if (!isGoogle || GOOGLE_AUTH_NAMES.has(c.name) || c.name.startsWith('__Secure-') || c.name.includes('SID') || c.name.includes('OSID')) {
+                            cookieMap.set(c.name, c.value);
+                        }
                     }
                 }
             } catch (_) {}
         }
     }
 
-    // 3. For site-level clearance (e.g. Cloudflare cf_clearance across root domain)
-    // Only query if root domain is not a global public suffix / mega-domain
-    try {
-        let rootDomain = '';
-        if (downloadUrl) {
-            const parts = new URL(downloadUrl).hostname.split('.');
-            if (parts.length >= 2) rootDomain = parts.slice(-2).join('.').toLowerCase();
-        }
-        const megaDomains = ['google.com', 'googleusercontent.com', 'youtube.com', 'microsoft.com', 'live.com', 'apple.com', 'amazon.com'];
-        if (rootDomain && !megaDomains.includes(rootDomain)) {
-            const domainCookies = await chrome.cookies.getAll({ domain: rootDomain });
-            for (const c of domainCookies || []) {
+    // 3. For Google-related hosts, explicitly grab the essential Google session cookies from .google.com
+    if (isGoogle) {
+        try {
+            const googleCookies = await chrome.cookies.getAll({ domain: 'google.com' });
+            for (const c of googleCookies || []) {
                 if (c && c.name && c.value !== undefined && !cookieMap.has(c.name)) {
-                    cookieMap.set(c.name, c.value);
+                    if (GOOGLE_AUTH_NAMES.has(c.name) || c.name.startsWith('__Secure-') || c.name.includes('SID') || c.name.includes('OSID')) {
+                        cookieMap.set(c.name, c.value);
+                    }
                 }
             }
-        }
-    } catch (_) {}
+        } catch (_) {}
+    } else {
+        // For non-Google sites (e.g. Cloudflare cf_clearance across root domain)
+        try {
+            let rootDomain = '';
+            if (downloadUrl) {
+                const parts = new URL(downloadUrl).hostname.split('.');
+                if (parts.length >= 2) rootDomain = parts.slice(-2).join('.').toLowerCase();
+            }
+            const megaDomains = ['microsoft.com', 'live.com', 'apple.com', 'amazon.com'];
+            if (rootDomain && !megaDomains.includes(rootDomain)) {
+                const domainCookies = await chrome.cookies.getAll({ domain: rootDomain });
+                for (const c of domainCookies || []) {
+                    if (c && c.name && c.value !== undefined && !cookieMap.has(c.name)) {
+                        cookieMap.set(c.name, c.value);
+                    }
+                }
+            }
+        } catch (_) {}
+    }
 
     if (cookieMap.size === 0) return '';
     let result = '';

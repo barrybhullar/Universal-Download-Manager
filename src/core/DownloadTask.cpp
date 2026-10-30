@@ -450,8 +450,10 @@ bool DownloadTask::probe_remote_file() {
     curl_easy_setopt(curl, CURLOPT_SSL_CIPHER_LIST, "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305");
 
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 4L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 8L);
+    curl_easy_setopt(curl, CURLOPT_UNRESTRICTED_AUTH, 1L);
+    curl_easy_setopt(curl, CURLOPT_COOKIEFILE, "");
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, probe_header_cb);
     curl_easy_setopt(curl, CURLOPT_HEADERDATA, &probe);
 
@@ -1596,13 +1598,15 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
     curl_easy_setopt(curl, CURLOPT_TCP_KEEPINTVL, 15L);
     curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2_0); // HTTP/2 Multiplexing
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_UNRESTRICTED_AUTH, 1L);
+    curl_easy_setopt(curl, CURLOPT_COOKIEFILE, "");
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 10L);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
 
-    // Anti-stall watchdog: kill connection if frozen or throttled below 30 KB/s for 4 seconds
+    // Anti-stall watchdog: kill connection if frozen or throttled below 30 KB/s for 25 seconds
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 30720L); // 30 KB/s
-    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 4L);       // 4 seconds
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 25L);      // 25 seconds
 
     curl_easy_setopt(curl, CURLOPT_URL, record_.source_url.c_str());
     curl_easy_setopt(curl, CURLOPT_USERAGENT, user_agent_.empty() ? BROWSER_USER_AGENT : user_agent_.c_str());
