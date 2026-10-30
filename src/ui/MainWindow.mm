@@ -125,6 +125,67 @@
 }
 @end
 
+// Modern Polished Sidebar Row View with Rounded Highlight Pill
+@interface SidebarRowView : NSTableRowView
+@end
+
+@implementation SidebarRowView
+- (void)drawSelectionInRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    if (self.selectionHighlightStyle != NSTableViewSelectionHighlightStyleNone) {
+        NSRect bounds = NSInsetRect(self.bounds, 5, 2);
+        NSBezierPath* path = [NSBezierPath bezierPathWithRoundedRect:bounds xRadius:6 yRadius:6];
+        NSColor* selColor;
+        if (@available(macOS 10.14, *)) {
+            selColor = [NSColor controlAccentColor];
+        } else {
+            selColor = [NSColor colorWithRed:0.08 green:0.52 blue:0.96 alpha:1.0];
+        }
+        [selColor setFill];
+        [path fill];
+    }
+}
+
+- (void)drawBackgroundInRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+}
+@end
+
+// Modern Polished Sidebar Cell View with dynamic contrast styling
+@interface SidebarCellView : NSTableCellView
+@property (nonatomic, strong) NSButton* chevronBtn;
+@property (nonatomic, strong) NSImageView* catIconView;
+@property (nonatomic, strong) NSTextField* titleLabel;
+@property (nonatomic, strong) NSTextField* badgeLabel;
+@property (nonatomic, strong) NSColor* baseIconColor;
+@end
+
+@implementation SidebarCellView
+- (void)setBackgroundStyle:(NSBackgroundStyle)backgroundStyle {
+    [super setBackgroundStyle:backgroundStyle];
+    BOOL isSel = (backgroundStyle == NSBackgroundStyleEmphasized);
+    if (isSel) {
+        self.titleLabel.textColor = [NSColor whiteColor];
+        self.titleLabel.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold];
+        self.badgeLabel.textColor = [NSColor whiteColor];
+        self.badgeLabel.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.25];
+        if (@available(macOS 11.0, *)) {
+            self.catIconView.contentTintColor = [NSColor whiteColor];
+            self.chevronBtn.contentTintColor = [NSColor whiteColor];
+        }
+    } else {
+        self.titleLabel.textColor = [NSColor labelColor];
+        self.titleLabel.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+        self.badgeLabel.textColor = [NSColor secondaryLabelColor];
+        self.badgeLabel.backgroundColor = [NSColor colorWithCalibratedWhite:0.5 alpha:0.15];
+        if (@available(macOS 11.0, *)) {
+            self.catIconView.contentTintColor = self.baseIconColor;
+            self.chevronBtn.contentTintColor = [NSColor secondaryLabelColor];
+        }
+    }
+}
+@end
+
 @interface IDMDownloadsTableView : NSTableView
 @property (nonatomic, weak) id actionTarget;
 @end
@@ -434,7 +495,7 @@
     CategoryTreeItem* unf = [[CategoryTreeItem alloc] init];
     unf.name = @"Unfinished";
     unf.filterId = 100;
-    unf.isParent = YES;
+    unf.isParent = NO;
     unf.isExpanded = NO;
     unf.level = 0;
     [_rootItems addObject:unf];
@@ -443,7 +504,7 @@
     CategoryTreeItem* fin = [[CategoryTreeItem alloc] init];
     fin.name = @"Finished";
     fin.filterId = 101;
-    fin.isParent = YES;
+    fin.isParent = NO;
     fin.isExpanded = NO;
     fin.level = 0;
     [_rootItems addObject:fin];
@@ -452,7 +513,7 @@
     CategoryTreeItem* grab = [[CategoryTreeItem alloc] init];
     grab.name = @"Grabber projects";
     grab.filterId = 200;
-    grab.isParent = YES;
+    grab.isParent = NO;
     grab.isExpanded = NO;
     grab.level = 0;
     [_rootItems addObject:grab];
@@ -461,12 +522,34 @@
     CategoryTreeItem* q = [[CategoryTreeItem alloc] init];
     q.name = @"Queues";
     q.filterId = 300;
-    q.isParent = YES;
+    q.isParent = NO;
     q.isExpanded = NO;
     q.level = 0;
     [_rootItems addObject:q];
 
     [self rebuildVisibleTree];
+}
+
+- (void)onToggleCollapseAllCategories {
+    if (_rootItems.count > 0) {
+        CategoryTreeItem* allDl = _rootItems[0];
+        allDl.isExpanded = !allDl.isExpanded;
+        [self rebuildVisibleTree];
+        [_sidebarTableView reloadData];
+    }
+}
+
+- (void)onSidebarDoubleClicked:(id)sender {
+    (void)sender;
+    NSInteger row = _sidebarTableView.clickedRow;
+    if (row >= 0 && row < static_cast<NSInteger>(_visibleTreeItems.count)) {
+        CategoryTreeItem* item = _visibleTreeItems[row];
+        if (item.children.count > 0) {
+            item.isExpanded = !item.isExpanded;
+            [self rebuildVisibleTree];
+            [_sidebarTableView reloadData];
+        }
+    }
 }
 
 - (void)rebuildVisibleTree {
@@ -670,7 +753,7 @@
     };
 
     addSquareBtn(@"Add URL",     @"Add URL — Download new file, torrent, or video stream", @"plus.circle.fill",       [NSColor colorWithRed:0.18 green:0.75 blue:0.45 alpha:1.0], @selector(onAddDownloadClicked));
-    addSquareBtn(@"Open Torrent", @"Open Torrent — Select and download a .torrent file from disk", @"arrow.down.doc.fill", [NSColor colorWithRed:0.58 green:0.35 blue:0.95 alpha:1.0], @selector(onOpenTorrentClicked));
+    addSquareBtn(@"Torrent",     @"Open Torrent — Select and download a .torrent file from disk", @"arrow.down.doc.fill", [NSColor colorWithRed:0.58 green:0.35 blue:0.95 alpha:1.0], @selector(onOpenTorrentClicked));
     addSquareBtn(@"Resume",      @"Resume — Resume selected paused download", @"play.circle.fill",        [NSColor colorWithRed:0.10 green:0.65 blue:0.30 alpha:1.0], @selector(onResumeSelectedClicked));
     addSquareBtn(@"Stop",        @"Stop — Pause selected active download", @"stop.circle.fill",        [NSColor colorWithRed:0.95 green:0.35 blue:0.10 alpha:1.0], @selector(onPauseSelectedClicked));
     addSquareBtn(@"Stop All",    @"Stop All — Pause all running downloads", @"hand.raised.fill",        [NSColor colorWithRed:0.88 green:0.18 blue:0.18 alpha:1.0], @selector(onPauseAllClicked));
@@ -765,43 +848,91 @@
     _splitView.vertical = YES;
     _splitView.dividerStyle = NSSplitViewDividerStyleThin;
 
-    // LEFT PANE: Categories Container (Expanded to 220px to prevent text truncation)
-    CGFloat sidebarWidth = 220;
+    // LEFT PANE: Categories Container (Expanded to 230px to prevent text truncation)
+    CGFloat sidebarWidth = 230;
     _sidebarContainer = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, sidebarWidth, contentHeight)];
     _sidebarContainer.wantsLayer = YES;
-    _sidebarContainer.layer.backgroundColor = [NSColor.controlBackgroundColor CGColor];
+    
+    // Add modern macOS Visual Effect background (Sidebar material)
+    if (@available(macOS 10.14, *)) {
+        NSVisualEffectView* sidebarEffect = [[NSVisualEffectView alloc] initWithFrame:_sidebarContainer.bounds];
+        sidebarEffect.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        sidebarEffect.material = NSVisualEffectMaterialSidebar;
+        sidebarEffect.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+        sidebarEffect.state = NSVisualEffectStateActive;
+        [_sidebarContainer addSubview:sidebarEffect];
+    } else {
+        _sidebarContainer.layer.backgroundColor = [NSColor.controlBackgroundColor CGColor];
+    }
 
-    // Categories Header Bar (Clean, No close button)
-    NSView* catHeader = [[NSView alloc] initWithFrame:NSMakeRect(0, contentHeight - 24, sidebarWidth, 24)];
+    // Categories Header Bar (Clean, Polished macOS Sidebar Header with high contrast)
+    CGFloat catHeaderH = 34;
+    NSView* catHeader = [[NSView alloc] initWithFrame:NSMakeRect(0, contentHeight - catHeaderH, sidebarWidth, catHeaderH)];
     catHeader.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
     catHeader.wantsLayer = YES;
-    catHeader.layer.backgroundColor = [NSColor colorWithCalibratedWhite:0.18 alpha:1.0].CGColor;
+    catHeader.layer.backgroundColor = [NSColor colorWithCalibratedWhite:0.5 alpha:0.07].CGColor;
 
-    NSTextField* catTitle = [[NSTextField alloc] initWithFrame:NSMakeRect(10, 3, sidebarWidth - 20, 18)];
-    catTitle.stringValue = @"Categories";
+    // Header SF Symbol Icon
+    if (@available(macOS 11.0, *)) {
+        NSImageView* headerIcon = [[NSImageView alloc] initWithFrame:NSMakeRect(10, 9, 16, 16)];
+        NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:12 weight:NSFontWeightSemibold];
+        headerIcon.image = [[NSImage imageWithSystemSymbolName:@"sidebar.left" accessibilityDescription:@"Categories"] imageWithSymbolConfiguration:cfg];
+        headerIcon.contentTintColor = [NSColor secondaryLabelColor];
+        [catHeader addSubview:headerIcon];
+    }
+
+    NSTextField* catTitle = [[NSTextField alloc] initWithFrame:NSMakeRect(30, 8, sidebarWidth - 65, 18)];
+    catTitle.stringValue = @"CATEGORIES";
     catTitle.font = [NSFont systemFontOfSize:11 weight:NSFontWeightBold];
-    catTitle.textColor = [NSColor labelColor];
+    catTitle.textColor = [NSColor secondaryLabelColor];
     catTitle.editable = NO;
     catTitle.bezeled = NO;
     catTitle.drawsBackground = NO;
     [catHeader addSubview:catTitle];
+
+    // Collapse / Expand All button on right
+    NSButton* collapseAllBtn = [[NSButton alloc] initWithFrame:NSMakeRect(sidebarWidth - 28, 7, 20, 20)];
+    collapseAllBtn.autoresizingMask = NSViewMinXMargin;
+    collapseAllBtn.bordered = NO;
+    collapseAllBtn.title = @"";
+    collapseAllBtn.target = self;
+    collapseAllBtn.action = @selector(onToggleCollapseAllCategories);
+    collapseAllBtn.toolTip = @"Expand / Collapse All Categories";
+    if (@available(macOS 11.0, *)) {
+        NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:12 weight:NSFontWeightMedium];
+        collapseAllBtn.image = [[NSImage imageWithSystemSymbolName:@"chevron.up.chevron.down" accessibilityDescription:@"Toggle All"] imageWithSymbolConfiguration:cfg];
+        collapseAllBtn.contentTintColor = [NSColor secondaryLabelColor];
+    }
+    [catHeader addSubview:collapseAllBtn];
+
+    // Subtle 1px bottom border
+    NSBox* headerDivider = [[NSBox alloc] initWithFrame:NSMakeRect(0, 0, sidebarWidth, 1)];
+    headerDivider.boxType = NSBoxCustom;
+    headerDivider.borderColor = [NSColor separatorColor];
+    headerDivider.fillColor = [NSColor separatorColor];
+    headerDivider.autoresizingMask = NSViewWidthSizable | NSViewMaxYMargin;
+    [catHeader addSubview:headerDivider];
+
     [_sidebarContainer addSubview:catHeader];
 
     // Categories Tree Table View
-    NSScrollView* sidebarScroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, sidebarWidth, contentHeight - 24)];
+    NSScrollView* sidebarScroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, sidebarWidth, contentHeight - catHeaderH)];
     sidebarScroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     sidebarScroll.borderType = NSNoBorder;
-    sidebarScroll.drawsBackground = YES;
-    sidebarScroll.backgroundColor = NSColor.controlBackgroundColor;
+    sidebarScroll.drawsBackground = NO;
 
     _sidebarTableView = [[NSTableView alloc] initWithFrame:sidebarScroll.bounds];
     _sidebarTableView.dataSource = self;
     _sidebarTableView.delegate = self;
     _sidebarTableView.headerView = nil;
-    _sidebarTableView.rowHeight = 24;
-    _sidebarTableView.backgroundColor = NSColor.controlBackgroundColor;
+    _sidebarTableView.rowHeight = 28;
+    _sidebarTableView.intercellSpacing = NSMakeSize(0, 2);
+    _sidebarTableView.backgroundColor = [NSColor clearColor];
+    _sidebarTableView.selectionHighlightStyle = NSTableViewSelectionHighlightStyleRegular;
+    _sidebarTableView.doubleAction = @selector(onSidebarDoubleClicked:);
+    _sidebarTableView.target = self;
     if (@available(macOS 11.0, *)) {
-        _sidebarTableView.style = NSTableViewStylePlain; // Eliminates 16px margin gap!
+        _sidebarTableView.style = NSTableViewStylePlain;
     }
 
     NSTableColumn* sideCol = [[NSTableColumn alloc] initWithIdentifier:@"tree_col"];
@@ -811,6 +942,15 @@
     _sidebarTableView.columnAutoresizingStyle = NSTableViewUniformColumnAutoresizingStyle;
     sidebarScroll.documentView = _sidebarTableView;
     [_sidebarContainer addSubview:sidebarScroll];
+
+    // Subtle 1px right border separating sidebar from main downloads table
+    NSBox* sidebarRightBorder = [[NSBox alloc] initWithFrame:NSMakeRect(sidebarWidth - 1, 0, 1, contentHeight)];
+    sidebarRightBorder.boxType = NSBoxCustom;
+    sidebarRightBorder.borderColor = [NSColor separatorColor];
+    sidebarRightBorder.fillColor = [NSColor separatorColor];
+    sidebarRightBorder.autoresizingMask = NSViewMinXMargin | NSViewHeightSizable;
+    [_sidebarContainer addSubview:sidebarRightBorder];
+
     [_splitView addSubview:_sidebarContainer];
 
     // RIGHT PANE: Main IDM Table
@@ -883,7 +1023,7 @@
     if (_sidebarContainer.isHidden) {
         [_splitView setPosition:0 ofDividerAtIndex:0];
     } else {
-        [_splitView setPosition:185 ofDividerAtIndex:0];
+        [_splitView setPosition:230 ofDividerAtIndex:0];
     }
 }
 
@@ -2084,124 +2224,140 @@
     return _displayedDownloads.size();
 }
 
+- (NSTableRowView *)tableView:(NSTableView *)tableView rowViewForRow:(NSInteger)row {
+    if (tableView == _sidebarTableView) {
+        SidebarRowView* rowView = [tableView makeViewWithIdentifier:@"sidebar_row" owner:self];
+        if (!rowView) {
+            rowView = [[SidebarRowView alloc] init];
+            rowView.identifier = @"sidebar_row";
+        }
+        return rowView;
+    }
+    return nil;
+}
+
 - (NSView*)tableView:(NSTableView*)tableView viewForTableColumn:(NSTableColumn*)tableColumn row:(NSInteger)row {
     if (tableView == _sidebarTableView) {
         if (row < 0 || row >= static_cast<NSInteger>(_visibleTreeItems.count)) return nil;
         CategoryTreeItem* item = _visibleTreeItems[row];
 
-        NSTableCellView* cell = [tableView makeViewWithIdentifier:@"tree_cell" owner:self];
+        SidebarCellView* cell = [tableView makeViewWithIdentifier:@"sidebar_cell" owner:self];
         if (!cell) {
-            cell = [[NSTableCellView alloc] initWithFrame:NSMakeRect(0, 0, tableColumn.width, 24)];
-            cell.identifier = @"tree_cell";
+            cell = [[SidebarCellView alloc] initWithFrame:NSMakeRect(0, 0, tableColumn.width, 28)];
+            cell.identifier = @"sidebar_cell";
 
-            // Expand/Collapse [+] / [-] button
-            NSButton* toggle = [[NSButton alloc] initWithFrame:NSMakeRect(2, 4, 14, 14)];
-            toggle.bezelStyle = NSBezelStyleInline;
-            toggle.font = [NSFont monospacedSystemFontOfSize:9 weight:NSFontWeightBold];
-            toggle.tag = 501;
+            // Expand/Collapse Chevron button
+            NSButton* toggle = [[NSButton alloc] initWithFrame:NSMakeRect(6, 6, 16, 16)];
+            toggle.bordered = NO;
+            toggle.bezelStyle = NSBezelStyleRegularSquare;
+            toggle.imagePosition = NSImageOnly;
             toggle.target = self;
             toggle.action = @selector(onTreeNodeToggle:);
+            cell.chevronBtn = toggle;
             [cell addSubview:toggle];
 
             // Category Icon
-            NSImageView* iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(20, 4, 16, 16)];
-            iconView.tag = 502;
+            NSImageView* iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(26, 6, 16, 16)];
+            iconView.imageScaling = NSImageScaleProportionallyDown;
+            iconView.imageAlignment = NSImageAlignCenter;
+            cell.catIconView = iconView;
             [cell addSubview:iconView];
 
-            NSTextField* tf = [[NSTextField alloc] initWithFrame:NSMakeRect(40, 2, 130, 18)];
+            // Category Title
+            NSTextField* tf = [[NSTextField alloc] initWithFrame:NSMakeRect(48, 5, tableColumn.width - 84, 18)];
             tf.editable = NO;
             tf.bezeled = NO;
             tf.drawsBackground = NO;
-            tf.tag = 200;
+            tf.lineBreakMode = NSLineBreakByTruncatingTail;
+            cell.titleLabel = tf;
             cell.textField = tf;
             [cell addSubview:tf];
 
-            NSTextField* badge = [[NSTextField alloc] initWithFrame:NSMakeRect(tableColumn.width - 32, 3, 26, 16)];
+            // Category Count Pill Badge
+            NSTextField* badge = [[NSTextField alloc] initWithFrame:NSMakeRect(tableColumn.width - 34, 5, 26, 18)];
             badge.editable = NO;
             badge.bezeled = NO;
             badge.drawsBackground = YES;
-            badge.backgroundColor = [NSColor quaternaryLabelColor];
             badge.alignment = NSTextAlignmentCenter;
-            badge.tag = 201;
-            badge.textColor = [NSColor secondaryLabelColor];
-            badge.font = [NSFont monospacedSystemFontOfSize:9 weight:NSFontWeightBold];
+            badge.font = [NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightBold];
             badge.wantsLayer = YES;
-            badge.layer.cornerRadius = 4;
+            badge.layer.cornerRadius = 9;
             badge.layer.masksToBounds = YES;
+            cell.badgeLabel = badge;
             [cell addSubview:badge];
         }
 
-        NSButton* toggle = [cell viewWithTag:501];
-        NSImageView* iconView = [cell viewWithTag:502];
-        CGFloat indent = (item.level > 0) ? 22.0 : 6.0;
+        CGFloat colW = tableColumn.width;
 
-        if (item.isParent && item.children.count > 0) {
-            toggle.hidden = NO;
-            toggle.frame = NSMakeRect(indent, 5, 13, 13);
-            toggle.title = item.isExpanded ? @"−" : @"+";
-            indent += 16.0;
+        // Alignment & Indentation
+        if (item.level == 0) {
+            if (item.children.count > 0) {
+                cell.chevronBtn.hidden = NO;
+                cell.chevronBtn.frame = NSMakeRect(6, 6, 16, 16);
+                if (@available(macOS 11.0, *)) {
+                    NSString* chevronSym = item.isExpanded ? @"chevron.down" : @"chevron.right";
+                    NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:10 weight:NSFontWeightSemibold];
+                    cell.chevronBtn.image = [[NSImage imageWithSystemSymbolName:chevronSym accessibilityDescription:@"Toggle"] imageWithSymbolConfiguration:cfg];
+                }
+            } else {
+                cell.chevronBtn.hidden = YES;
+            }
+            cell.catIconView.frame = NSMakeRect(26, 6, 16, 16);
+            cell.titleLabel.frame = NSMakeRect(48, 5, colW - 84, 18);
         } else {
-            toggle.hidden = YES;
-            if (item.level > 0) indent += 2.0;
+            cell.chevronBtn.hidden = YES;
+            cell.catIconView.frame = NSMakeRect(38, 6, 16, 16);
+            cell.titleLabel.frame = NSMakeRect(60, 5, colW - 96, 18);
         }
 
-        // Color and icon matching IDM Screenshot 3
+        cell.badgeLabel.frame = NSMakeRect(colW - 34, 5, 26, 18);
+
+        // Category Icon & Color
         NSString* sym = @"folder.fill";
-        NSColor* iconColor = [NSColor systemYellowColor];
+        NSColor* iconColor = [NSColor colorWithRed:0.95 green:0.75 blue:0.15 alpha:1.0];
         if (item.filterId == 0) {
             sym = @"folder.fill";
-            iconColor = [NSColor colorWithRed:0.95 green:0.75 blue:0.15 alpha:1.0];
+            iconColor = [NSColor colorWithRed:0.95 green:0.70 blue:0.15 alpha:1.0];
         } else if (item.filterId == 1) { // Compressed
             sym = @"doc.zipper";
-            iconColor = [NSColor colorWithRed:0.90 green:0.65 blue:0.10 alpha:1.0];
+            iconColor = [NSColor colorWithRed:0.95 green:0.55 blue:0.10 alpha:1.0];
         } else if (item.filterId == 2) { // Documents
             sym = @"doc.text.fill";
-            iconColor = [NSColor colorWithRed:0.20 green:0.55 blue:0.90 alpha:1.0];
-        } else if (item.filterId == 3) { // Music
+            iconColor = [NSColor colorWithRed:0.15 green:0.55 blue:0.95 alpha:1.0];
+        } else if (item.filterId == 3) { // Audio
             sym = @"music.note";
-            iconColor = [NSColor colorWithRed:0.65 green:0.35 blue:0.90 alpha:1.0];
+            iconColor = [NSColor colorWithRed:0.65 green:0.35 blue:0.95 alpha:1.0];
         } else if (item.filterId == 4) { // Programs
             sym = @"macwindow";
-            iconColor = [NSColor colorWithRed:0.10 green:0.65 blue:0.85 alpha:1.0];
+            iconColor = [NSColor colorWithRed:0.05 green:0.70 blue:0.85 alpha:1.0];
         } else if (item.filterId == 5) { // Video
             sym = @"film.fill";
-            iconColor = [NSColor colorWithRed:0.90 green:0.25 blue:0.25 alpha:1.0];
+            iconColor = [NSColor colorWithRed:0.95 green:0.25 blue:0.25 alpha:1.0];
         } else if (item.filterId == 6) { // Torrents
-            sym = @"arrow.triangle.2.circlepath";
-            iconColor = [NSColor colorWithRed:0.20 green:0.80 blue:0.40 alpha:1.0];
+            sym = @"arrow.triangle.2.circlepath.circle.fill";
+            iconColor = [NSColor colorWithRed:0.10 green:0.75 blue:0.45 alpha:1.0];
         } else if (item.filterId == 100) { // Unfinished
-            sym = @"hourglass";
+            sym = @"arrow.down.circle.fill";
             iconColor = [NSColor colorWithRed:0.95 green:0.55 blue:0.15 alpha:1.0];
         } else if (item.filterId == 101) { // Finished
             sym = @"checkmark.circle.fill";
-            iconColor = [NSColor colorWithRed:0.18 green:0.75 blue:0.45 alpha:1.0];
+            iconColor = [NSColor colorWithRed:0.10 green:0.75 blue:0.40 alpha:1.0];
         } else if (item.filterId == 200) { // Grabber
-            sym = @"globe";
-            iconColor = [NSColor colorWithRed:0.15 green:0.60 blue:0.85 alpha:1.0];
+            sym = @"globe.americas.fill";
+            iconColor = [NSColor colorWithRed:0.05 green:0.60 blue:0.90 alpha:1.0];
         } else if (item.filterId == 300) { // Queues
-            sym = @"list.bullet.rectangle";
-            iconColor = [NSColor colorWithRed:0.45 green:0.40 blue:0.85 alpha:1.0];
+            sym = @"list.bullet.rectangle.portrait.fill";
+            iconColor = [NSColor colorWithRed:0.45 green:0.40 blue:0.90 alpha:1.0];
         }
 
+        cell.baseIconColor = iconColor;
         if (@available(macOS 11.0, *)) {
-            NSImage* iconImg = [NSImage imageWithSystemSymbolName:sym accessibilityDescription:item.name];
-            if (@available(macOS 12.0, *)) {
-                iconImg = [iconImg imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPaletteColors:@[iconColor]]];
-            }
-            iconView.image = iconImg;
-            iconView.contentTintColor = iconColor;
+            NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:14 weight:NSFontWeightMedium];
+            NSImage* iconImg = [[NSImage imageWithSystemSymbolName:sym accessibilityDescription:item.name] imageWithSymbolConfiguration:cfg];
+            cell.catIconView.image = iconImg;
         }
-        iconView.frame = NSMakeRect(indent, 4, 16, 16);
-        indent += 19.0;
 
-        CGFloat colW = tableColumn.width;
-        NSTextField* badge = [cell viewWithTag:201];
-        badge.frame = NSMakeRect(colW - 32, 4, 26, 16);
-
-        cell.textField.frame = NSMakeRect(indent, 3, (colW - 36) - indent, 18);
-        cell.textField.stringValue = item.name;
-        cell.textField.font = [NSFont systemFontOfSize:11 weight:item.isParent ? NSFontWeightMedium : NSFontWeightRegular];
-        cell.textField.textColor = [NSColor labelColor];
+        cell.titleLabel.stringValue = item.name;
 
         // Badge count calculation
         int count = 0;
@@ -2212,8 +2368,11 @@
             else if (fid == 101 && dl.status == "completed") count++;
             else if (fid >= 1 && fid <= 6 && static_cast<int>(turbobond::Orchestrator::get_category(dl.filename)) == fid) count++;
         }
-        badge.stringValue = [NSString stringWithFormat:@"%d", count];
+        cell.badgeLabel.stringValue = [NSString stringWithFormat:@"%d", count];
         cell.toolTip = [NSString stringWithFormat:@"Category: %@ (%d files)", item.name, count];
+
+        // Trigger visual styling update for initial render
+        [cell setBackgroundStyle:cell.backgroundStyle];
         return cell;
     }
 

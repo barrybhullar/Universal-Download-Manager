@@ -1,20 +1,20 @@
 # System Memory & Active State
 
 ## Current Focus
-Phase 23 Completed:
-1. Native macOS .torrent File Association & In-App Torrent Opening:
-   - Updated `Makefile` with `CFBundleDocumentTypes` for `.torrent` (`application/x-bittorrent`, role `Editor`) and `CFBundleURLTypes` for `magnet:` links.
-   - Implemented `application:openFile:`, `application:openFiles:`, and `application:openURLs:` in `AppDelegate` (`src/main.mm`) to automatically dispatch `.torrent` files and magnet URLs directly to `Orchestrator::start_torrent()`.
-   - Added `Open Torrent` button on Top Toolbar (`arrow.down.doc.fill`), `File -> Open .torrent File...` (Cmd+O) in Menu Bar and Tray Menu.
-   - Added full Drag & Drop support to the main window (`NSDraggingDestination` for `.torrent` file URLs).
-   - Added "Browse .torrent..." button to the "Add Download URL" modal dialog.
-2. Auto-Start Downloads Toggle (Silent Mode):
-   - Added persistent setting `auto_start_downloads` in SQLite `Database.hpp` / `Database.cpp` (`AppSettings`).
-   - Integrated into `Orchestrator::prebuffer_download()`: when enabled, downloads immediately start/commit without triggering `DownloadConfirmationDialog`.
-   - Added 1-click `⚡ Auto: ON` / `⚡ Auto: OFF` toggle button on the Main Window Toolbar (`bolt.circle.fill`), `File -> Auto-Start Downloads (Silent Mode)` menu item, Tray menu item, and checkbox in `PreferencesWindow -> General`.
-3. Verification Cascade passed (5/5 unit & audit suites). App packaged, codesigned, installed, and launched.
+Phase 24 Completed:
+1. Complete Categories Sidebar Redesign & Contrast Overhaul:
+   - Fixed Dark Charcoal header bar bug where `catTitle.textColor = labelColor` rendered black text on dark background in Light Mode.
+   - Built modern 34px macOS Sidebar Header with `sidebar.left` icon, crisp `CATEGORIES` bold title in `secondaryLabelColor` (adaptive high-contrast across Light & Dark modes), 1-click collapse/expand all button (`chevron.up.chevron.down`), and a subtle bottom hairline divider.
+   - Replaced plain table background with native macOS `NSVisualEffectView` (`NSVisualEffectMaterialSidebar`) and a subtle 1px vertical hairline divider separating the sidebar from the download list.
+   - Fixed tree alignment hierarchy in `setupTreeData`: removed false `isParent = YES` flags on childless items (`Unfinished`, `Finished`, `Grabber projects`, `Queues`) so that all top-level root items align in a clean vertical line (`x = 24`), and child categories (`Compressed`, `Documents`, `Audio`, `Programs`, `Video`, `Torrents`) are neatly indented at `x = 38`.
+   - Replaced legacy `+` / `−` square button with modern SF Symbol chevrons (`chevron.down` / `chevron.right`). Added double-click to expand/collapse.
+   - Implemented `SidebarRowView` (`NSTableRowView`) with rounded pill selection highlight (`cornerRadius = 6`) using macOS accent color.
+   - Implemented `SidebarCellView` (`NSTableCellView`) with dynamic contrast switching: when selected, titles, pill badges, chevrons, and icons shift to crisp white; when unselected, titles use `labelColor`, badges use subtle pill background with `secondaryLabelColor`, and icons use vibrant palette tints.
+   - Sized comfortable row height to 28px and sidebar width to 230px, preventing label truncation ("Grabber projects").
+   - Renamed top toolbar button label from `"Open Torrent"` to `"Torrent"` to prevent `"Open Torr..."` truncation.
+2. Verification Cascade passed (5/5 unit & audit suites). App packaged, codesigned, installed, and launched.
 
 ## Current Milestones
-- [x] Phase 1-23 complete.
+- [x] Phase 1-24 complete.
 - [x] Verification Cascade passed (5/5 test suites).
 - [x] App rebuilt, packaged, codesigned, installed, and restarted.
