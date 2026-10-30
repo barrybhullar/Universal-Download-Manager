@@ -31,6 +31,9 @@ struct DownloadRecord {
     std::string eta{"--:--:--"};
     std::string created_at;
     std::string error_message{""};
+    std::string cookies{""};
+    std::string user_agent{""};
+    std::string referer{""};
 };
 
 struct AppSettings {

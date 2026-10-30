@@ -315,8 +315,22 @@ void ExtensionBridge::handle_client(int client_fd) {
                         task->probe_remote_file();
                         task->set_probing(false);
                     }
+                    int code = task->get_last_http_code();
+                    std::string err = task->get_record().error_message;
+                    if (code == 401 || code == 403 || err.find("Authentication") != std::string::npos || err.find("login") != std::string::npos) {
+                        std::cout << "[UDM Bridge] Authentication required (HTTP " << code << ") for: " << url << ". Falling back to native browser download." << std::endl;
+                        orchestrator_->delete_download(new_id, false);
+                        orchestrator_->add_bypassed_url(url);
+                        std::string clean = url.substr(0, url.find_first_of("?#"));
+                        if (!clean.empty() && clean != url) {
+                            orchestrator_->add_bypassed_url(clean);
+                        }
+                        response_body = "{\"success\":false,\"fallback_to_browser\":true,\"http_code\":" + std::to_string(code) + ",\"error\":\"Authentication required (Downloading natively in browser)\"}";
+                    }
                 }
-                response_body = "{\"success\":true,\"id\":\"" + new_id + "\"}";
+                if (response_body.empty()) {
+                    response_body = "{\"success\":true,\"id\":\"" + new_id + "\"}";
+                }
         }
     } else {
             status_line = "HTTP/1.1 400 Bad Request";

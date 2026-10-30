@@ -470,6 +470,19 @@ bool DownloadTask::probe_remote_file() {
     CURLcode res = curl_easy_perform(curl);
     long response_code = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
+    char* effective_url = nullptr;
+    curl_easy_getinfo(curl, CURLINFO_EFFECTIVE_URL, &effective_url);
+    bool redirected_to_login = false;
+    if (effective_url) {
+        std::string eff_str = effective_url;
+        if ((eff_str.find("accounts.google.com") != std::string::npos || eff_str.find("/login") != std::string::npos || eff_str.find("/signin") != std::string::npos) &&
+            record_.source_url.find("accounts.google.com") == std::string::npos && record_.source_url.find("/login") == std::string::npos) {
+            redirected_to_login = true;
+        }
+    }
+    if (redirected_to_login) {
+        response_code = 401;
+    }
     last_http_code_ = static_cast<int>(response_code);
 
     if (headers) {
@@ -483,9 +496,9 @@ bool DownloadTask::probe_remote_file() {
     }
 
     bool probe_ok = false;
-    if (res == CURLE_OK && (response_code == 200 || response_code == 206)) {
+    if (!redirected_to_login && res == CURLE_OK && (response_code == 200 || response_code == 206)) {
         probe_ok = true;
-    } else if (!is_streaming_server && (is_running_ || is_probing_) && !is_paused_) {
+    } else if (!redirected_to_login && !is_streaming_server && (is_running_ || is_probing_) && !is_paused_) {
         // Fallback: test with Range: bytes=0-0 GET request if HEAD failed, returned 403 or 405
         struct curl_slist* get_headers = nullptr;
         get_headers = curl_slist_append(get_headers, "Sec-CH-UA: \"Chromium\";v=\"130\", \"Google Chrome\";v=\"130\", \"Not?A_Brand\";v=\"99\"");
@@ -508,10 +521,20 @@ bool DownloadTask::probe_remote_file() {
         curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, +[](void*, size_t s, size_t n, void*) -> size_t { return s * n; });
         res = curl_easy_perform(curl);
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
+        char* get_eff_url = nullptr;
+        curl_easy_getinfo(curl, CURLINFO_EFFECTIVE_URL, &get_eff_url);
+        if (get_eff_url) {
+            std::string eff_str = get_eff_url;
+            if ((eff_str.find("accounts.google.com") != std::string::npos || eff_str.find("/login") != std::string::npos || eff_str.find("/signin") != std::string::npos) &&
+                record_.source_url.find("accounts.google.com") == std::string::npos && record_.source_url.find("/login") == std::string::npos) {
+                redirected_to_login = true;
+                response_code = 401;
+            }
+        }
         last_http_code_ = static_cast<int>(response_code);
         if (get_headers) curl_slist_free_all(get_headers);
 
-        if (res == CURLE_OK && (response_code == 206 || response_code == 200)) {
+        if (!redirected_to_login && res == CURLE_OK && (response_code == 206 || response_code == 200)) {
             probe_ok = true;
         }
     }
@@ -521,8 +544,8 @@ bool DownloadTask::probe_remote_file() {
         {
             std::lock_guard<std::mutex> lock(record_mutex_);
             record_.total_size = 0;
-            if (response_code == 403 || response_code == 401) {
-                record_.error_message = "HTTP " + std::to_string(response_code) + " Forbidden (Cloudflare verification or authentication required)";
+            if (redirected_to_login || response_code == 403 || response_code == 401) {
+                record_.error_message = redirected_to_login ? "Authentication required (Redirected to login)" : ("HTTP " + std::to_string(response_code) + " Forbidden (Authentication required)");
             }
         }
         supports_ranges_ = false;
@@ -586,11 +609,13 @@ void DownloadTask::run() {
             if (!is_running_ || is_paused_) {
                 return;
             }
-            if (last_http_code_ == 403 || last_http_code_ == 401) {
+            if (last_http_code_ == 403 || last_http_code_ == 401 || !record_.error_message.empty()) {
                 {
                     std::lock_guard<std::mutex> lock(record_mutex_);
                     record_.status = "error";
-                    record_.error_message = "HTTP " + std::to_string(last_http_code_.load()) + " Forbidden (Cloudflare verification or login required)";
+                    if (record_.error_message.empty()) {
+                        record_.error_message = "HTTP " + std::to_string(last_http_code_.load()) + " Forbidden (Cloudflare verification or login required)";
+                    }
                     record_.speed_bps = 0;
                 }
                 if (db_) {
@@ -744,6 +769,9 @@ void DownloadTask::run() {
                 std::string worker_iface = (!adapters_.empty()) ? adapters_[w % adapters_.size()].name : "";
 
                 while (is_running_ && !is_paused_) {
+                    if (fatal_auth_errors_.load() >= 2 && total_downloaded_.load() == 0) {
+                        break;
+                    }
                     int piece_idx = -1;
                     {
                         std::lock_guard<std::mutex> lock(queue_mutex);
@@ -833,7 +861,7 @@ void DownloadTask::run() {
                     if (piece_done) {
                         // Signal monitoring thread to persist segments in a single batched transaction
                         segments_dirty_.store(true);
-                    } else if (piece_retry && is_running_ && !is_paused_) {
+                    } else if (piece_retry && is_running_ && !is_paused_ && fatal_auth_errors_.load() < 2) {
                         // Transient chunk error or stall timeout: immediately re-queue piece so fresh worker picks up
                         std::lock_guard<std::mutex> lock(queue_mutex);
                         piece_queue.push(piece_idx);
@@ -1662,13 +1690,6 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
     // Flush any pending aggregated bytes to disk
     ctx.flush();
 
-    long http_code = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
-    bool http_failed = (http_code >= 400);
-    if (http_code == 403 || http_code == 401) {
-        fatal_auth_errors_.fetch_add(1);
-    }
-
     int64_t seg_cap = 0;
     int64_t dl_bytes = 0;
     {
@@ -1677,6 +1698,23 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
             seg_cap = (segments_[segment_idx].end_byte > 0) ? (segments_[segment_idx].end_byte - segments_[segment_idx].start_byte + 1) : record_.total_size;
             dl_bytes = segments_[segment_idx].downloaded_bytes;
         }
+    }
+
+    long http_code = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
+    char* eff_url = nullptr;
+    curl_easy_getinfo(curl, CURLINFO_EFFECTIVE_URL, &eff_url);
+    bool redirected_to_login = false;
+    if (eff_url) {
+        std::string eff_str = eff_url;
+        if ((eff_str.find("accounts.google.com") != std::string::npos || eff_str.find("/login") != std::string::npos || eff_str.find("/signin") != std::string::npos) &&
+            record_.source_url.find("accounts.google.com") == std::string::npos && record_.source_url.find("/login") == std::string::npos) {
+            redirected_to_login = true;
+        }
+    }
+    bool http_failed = (http_code >= 400 || redirected_to_login);
+    if (http_code == 403 || http_code == 401 || redirected_to_login || (http_code >= 400 && dl_bytes == 0)) {
+        fatal_auth_errors_.fetch_add(1);
     }
 
     bool segment_succeeded = false;

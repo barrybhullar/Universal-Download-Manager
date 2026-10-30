@@ -532,50 +532,25 @@ function isBypassed(url) {
 // Comprehensive multi-origin and domain cookie collector
 async function getComprehensiveCookies(downloadUrl, referrerUrl) {
     const cookieMap = new Map();
-    let rootDomain = '';
 
-    try {
-        if (downloadUrl) {
-            const h = new URL(downloadUrl).hostname;
-            const parts = h.split('.');
-            if (parts.length >= 2) rootDomain = parts.slice(-2).join('.').toLowerCase();
-        }
-    } catch (_) {}
-
-    // 1. Direct queries for download URL and referrer URL
-    const queries = [];
-    if (downloadUrl) queries.push({ url: downloadUrl });
-    if (referrerUrl && referrerUrl.startsWith('http')) queries.push({ url: referrerUrl });
-
-    // Extract all hostnames & parent domains
-    const hosts = [];
-    try {
-        if (downloadUrl) hosts.push(new URL(downloadUrl).hostname);
-    } catch (_) {}
-    try {
-        if (referrerUrl && referrerUrl.startsWith('http')) hosts.push(new URL(referrerUrl).hostname);
-    } catch (_) {}
-
-    for (const host of hosts) {
-        const cleanHost = host.replace(/^\.+/, '');
-        if (cleanHost) {
-            queries.push({ domain: cleanHost });
-            const parts = cleanHost.split('.');
-            if (parts.length >= 2) {
-                const root = parts.slice(-2).join('.');
-                if (root !== cleanHost) {
-                    queries.push({ domain: root });
+    // 1. Direct queries for download URL and referrer URL (highest priority)
+    if (downloadUrl) {
+        try {
+            const list = await chrome.cookies.getAll({ url: downloadUrl });
+            for (const c of list || []) {
+                if (c && c.name && c.value !== undefined) {
+                    cookieMap.set(c.name, c.value);
                 }
             }
-        }
+        } catch (_) {}
     }
 
-    for (const q of queries) {
+    if (referrerUrl && referrerUrl.startsWith('http')) {
         try {
-            const list = await chrome.cookies.getAll(q);
-            if (list && list.length > 0) {
-                for (const c of list) {
-                    if (c && c.name && c.value !== undefined) {
+            const list = await chrome.cookies.getAll({ url: referrerUrl });
+            for (const c of list || []) {
+                if (c && c.name && c.value !== undefined) {
+                    if (!cookieMap.has(c.name)) {
                         cookieMap.set(c.name, c.value);
                     }
                 }
@@ -583,25 +558,81 @@ async function getComprehensiveCookies(downloadUrl, referrerUrl) {
         } catch (_) {}
     }
 
-    // 2. Global cookie scan for any cookie belonging to this root domain (captures cf_clearance, subdomains, etc.)
+    // 2. Query for exact hostnames and their immediate parent domains
+    const hosts = new Set();
     try {
-        if (rootDomain) {
-            const allCookies = await chrome.cookies.getAll({});
-            if (allCookies && allCookies.length > 0) {
-                for (const c of allCookies) {
-                    if (c && c.name && c.value !== undefined) {
-                        const d = (c.domain || '').replace(/^\.+/, '').toLowerCase();
-                        if (d === rootDomain || d.endsWith('.' + rootDomain) || rootDomain.endsWith(d)) {
-                            cookieMap.set(c.name, c.value);
-                        }
+        if (downloadUrl) hosts.add(new URL(downloadUrl).hostname);
+    } catch (_) {}
+    try {
+        if (referrerUrl && referrerUrl.startsWith('http')) hosts.add(new URL(referrerUrl).hostname);
+    } catch (_) {}
+
+    for (const host of hosts) {
+        const cleanHost = host.replace(/^\.+/, '');
+        if (!cleanHost) continue;
+
+        try {
+            const list = await chrome.cookies.getAll({ domain: cleanHost });
+            for (const c of list || []) {
+                if (c && c.name && c.value !== undefined && !cookieMap.has(c.name)) {
+                    cookieMap.set(c.name, c.value);
+                }
+            }
+        } catch (_) {}
+
+        const parts = cleanHost.split('.');
+        if (parts.length >= 3) {
+            const parentDomain = parts.slice(1).join('.');
+            try {
+                const list = await chrome.cookies.getAll({ domain: parentDomain });
+                for (const c of list || []) {
+                    if (c && c.name && c.value !== undefined && !cookieMap.has(c.name)) {
+                        cookieMap.set(c.name, c.value);
                     }
+                }
+            } catch (_) {}
+        }
+
+        if (parts.length >= 2) {
+            const rootDomain = parts.slice(-2).join('.');
+            try {
+                const list = await chrome.cookies.getAll({ domain: rootDomain });
+                for (const c of list || []) {
+                    if (c && c.name && c.value !== undefined && !cookieMap.has(c.name)) {
+                        cookieMap.set(c.name, c.value);
+                    }
+                }
+            } catch (_) {}
+        }
+    }
+
+    // 3. For site-level clearance (e.g. Cloudflare cf_clearance across root domain)
+    // Only query if root domain is not a global public suffix / mega-domain
+    try {
+        let rootDomain = '';
+        if (downloadUrl) {
+            const parts = new URL(downloadUrl).hostname.split('.');
+            if (parts.length >= 2) rootDomain = parts.slice(-2).join('.').toLowerCase();
+        }
+        const megaDomains = ['google.com', 'googleusercontent.com', 'youtube.com', 'microsoft.com', 'live.com', 'apple.com', 'amazon.com'];
+        if (rootDomain && !megaDomains.includes(rootDomain)) {
+            const domainCookies = await chrome.cookies.getAll({ domain: rootDomain });
+            for (const c of domainCookies || []) {
+                if (c && c.name && c.value !== undefined && !cookieMap.has(c.name)) {
+                    cookieMap.set(c.name, c.value);
                 }
             }
         }
     } catch (_) {}
 
     if (cookieMap.size === 0) return '';
-    return Array.from(cookieMap.entries()).map(([k, v]) => `${k}=${v}`).join('; ');
+    let result = '';
+    for (const [k, v] of cookieMap.entries()) {
+        const piece = `${k}=${v}; `;
+        if (result.length + piece.length > 4000) break;
+        result += piece;
+    }
+    return result.replace(/;\s*$/, '');
 }
 
 // Helper to determine if a downloadItem matches UDM capture criteria

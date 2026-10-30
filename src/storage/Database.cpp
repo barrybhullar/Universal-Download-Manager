@@ -86,6 +86,12 @@ bool Database::init() {
         return false;
     }
 
+    // Auto-migrate schema: ensure columns exist for credentials & error persistence
+    sqlite3_exec(db_, "ALTER TABLE downloads ADD COLUMN cookies TEXT DEFAULT '';", nullptr, nullptr, nullptr);
+    sqlite3_exec(db_, "ALTER TABLE downloads ADD COLUMN user_agent TEXT DEFAULT '';", nullptr, nullptr, nullptr);
+    sqlite3_exec(db_, "ALTER TABLE downloads ADD COLUMN referer TEXT DEFAULT '';", nullptr, nullptr, nullptr);
+    sqlite3_exec(db_, "ALTER TABLE downloads ADD COLUMN error_message TEXT DEFAULT '';", nullptr, nullptr, nullptr);
+
     return true;
 }
 
@@ -95,8 +101,8 @@ bool Database::save_download(const DownloadRecord& dl) {
 
     const char* sql = R"(
         INSERT OR REPLACE INTO downloads 
-        (id, filename, source_url, destination_dir, total_size, downloaded_size, status, progress, speed_bps, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        (id, filename, source_url, destination_dir, total_size, downloaded_size, status, progress, speed_bps, created_at, cookies, user_agent, referer, error_message)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
     )";
 
     sqlite3_stmt* stmt = nullptr;
@@ -114,6 +120,10 @@ bool Database::save_download(const DownloadRecord& dl) {
     sqlite3_bind_double(stmt, 8, dl.progress);
     sqlite3_bind_int64(stmt, 9, dl.speed_bps);
     sqlite3_bind_text(stmt, 10, dl.created_at.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 11, dl.cookies.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 12, dl.user_agent.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 13, dl.referer.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 14, dl.error_message.c_str(), -1, SQLITE_TRANSIENT);
 
     bool ok = (sqlite3_step(stmt) == SQLITE_DONE);
     sqlite3_finalize(stmt);
@@ -170,11 +180,16 @@ std::vector<DownloadRecord> Database::get_all_downloads() {
     std::vector<DownloadRecord> list;
     if (!db_) return list;
 
-    const char* sql = "SELECT id, filename, source_url, destination_dir, total_size, downloaded_size, status, progress, speed_bps, created_at FROM downloads ORDER BY rowid DESC;";
+    const char* sql = "SELECT id, filename, source_url, destination_dir, total_size, downloaded_size, status, progress, speed_bps, created_at, cookies, user_agent, referer, error_message FROM downloads ORDER BY rowid DESC;";
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
         return list;
     }
+
+    auto safe_text = [](sqlite3_stmt* s, int col) -> std::string {
+        const unsigned char* t = sqlite3_column_text(s, col);
+        return t ? reinterpret_cast<const char*>(t) : "";
+    };
 
     while (sqlite3_step(stmt) == SQLITE_ROW) {
         DownloadRecord dl;
@@ -188,6 +203,10 @@ std::vector<DownloadRecord> Database::get_all_downloads() {
         dl.progress = sqlite3_column_double(stmt, 7);
         dl.speed_bps = sqlite3_column_int64(stmt, 8);
         dl.created_at = safe_text(stmt, 9);
+        dl.cookies = safe_text(stmt, 10);
+        dl.user_agent = safe_text(stmt, 11);
+        dl.referer = safe_text(stmt, 12);
+        dl.error_message = safe_text(stmt, 13);
         if (dl.status == "completed") {
             dl.eta = "00:00:00";
         } else if (dl.speed_bps > 0 && dl.total_size > dl.downloaded_size) {
@@ -213,7 +232,7 @@ std::optional<DownloadRecord> Database::find_download_by_url(const std::string& 
     std::lock_guard<std::mutex> lock(mutex_);
     if (!db_ || url.empty()) return std::nullopt;
 
-    const char* sql = "SELECT id, filename, source_url, destination_dir, total_size, downloaded_size, status, progress, speed_bps, created_at FROM downloads WHERE source_url = ? ORDER BY id DESC LIMIT 1;";
+    const char* sql = "SELECT id, filename, source_url, destination_dir, total_size, downloaded_size, status, progress, speed_bps, created_at, cookies, user_agent, referer, error_message FROM downloads WHERE source_url = ? ORDER BY id DESC LIMIT 1;";
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
         return std::nullopt;
@@ -238,6 +257,10 @@ std::optional<DownloadRecord> Database::find_download_by_url(const std::string& 
         dl.progress = sqlite3_column_double(stmt, 7);
         dl.speed_bps = sqlite3_column_int64(stmt, 8);
         dl.created_at = safe_text(stmt, 9);
+        dl.cookies = safe_text(stmt, 10);
+        dl.user_agent = safe_text(stmt, 11);
+        dl.referer = safe_text(stmt, 12);
+        dl.error_message = safe_text(stmt, 13);
         dl.eta = "--:--:--";
         res = dl;
     }

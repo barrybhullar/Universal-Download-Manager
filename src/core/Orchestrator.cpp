@@ -451,6 +451,9 @@ std::string Orchestrator::prebuffer_download(const std::string& url, const std::
         record.destination_dir = final_dir;
         record.total_size = total_size;
         record.status = "queued";
+        record.cookies = cookies;
+        record.user_agent = user_agent;
+        record.referer = referer;
 
         auto t = std::time(nullptr);
         auto tm = *std::localtime(&t);
@@ -619,7 +622,7 @@ void Orchestrator::resume_download(const std::string& id) {
         auto dls = db_->get_all_downloads();
         for (const auto& d : dls) {
             if (d.id == id) {
-                auto task = std::make_shared<DownloadTask>(d, db_, adapters_);
+                auto task = std::make_shared<DownloadTask>(d, db_, adapters_, d.cookies, d.user_agent, d.referer);
                 tasks_[id] = task;
                 it = tasks_.find(id);
                 break;
@@ -682,7 +685,7 @@ void Orchestrator::resume_all() {
         if (d.status != "completed") {
             auto it = tasks_.find(d.id);
             if (it == tasks_.end()) {
-                auto task = std::make_shared<DownloadTask>(d, db_, adapters_);
+                auto task = std::make_shared<DownloadTask>(d, db_, adapters_, d.cookies, d.user_agent, d.referer);
                 tasks_[d.id] = task;
                 it = tasks_.find(d.id);
             }
