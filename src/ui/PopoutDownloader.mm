@@ -549,6 +549,10 @@
 
     // 1. Add URL to bypassed list in orchestrator
     _orchestrator->add_bypassed_url(source_url);
+    std::string clean = source_url.substr(0, source_url.find_first_of("?#"));
+    if (!clean.empty() && clean != source_url) {
+        _orchestrator->add_bypassed_url(clean);
+    }
 
     // 2. Open the download in default browser
     NSString* urlStr = [NSString stringWithUTF8String:source_url.c_str()];

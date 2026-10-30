@@ -683,6 +683,16 @@ function shouldCaptureDownload(downloadItem, autoCapture, captureFileTypes) {
         return false;
     }
 
+    // 0b. Bypass Google Takeout ephemeral streams:
+    // Google Takeout bundles multi-file downloads into temporary tokenized archives
+    // that Google Scotty strictly locks to the browser process TLS channel.
+    const lowerUrl = url.toLowerCase();
+    if (lowerUrl.includes('takeout-download-drive') || 
+        (lowerUrl.includes('usercontent.google.com/download/') && lowerUrl.includes('j='))) {
+        console.log('[UDM] Bypassing Google Takeout temporary browser-bound stream:', url);
+        return false;
+    }
+
     // 1. Strictly ignore completed, interrupted, or errored items
     if (downloadItem.state && downloadItem.state !== 'in_progress') {
         return false;
@@ -752,6 +762,14 @@ if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
 
         const url = downloadItem.finalUrl || downloadItem.url || '';
         if (!url || url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('chrome-extension:') || url.startsWith('chrome:')) {
+            suggest();
+            return false;
+        }
+
+        const lowerUrl = url.toLowerCase();
+        if (lowerUrl.includes('takeout-download-drive') || 
+            (lowerUrl.includes('usercontent.google.com/download/') && lowerUrl.includes('j='))) {
+            console.log('[UDM] Fast-bypassing Google Takeout for native browser download:', url);
             suggest();
             return false;
         }

@@ -204,7 +204,14 @@ void ExtensionBridge::handle_client(int client_fd) {
              << "\"capture_file_types\":\"" << settings.capture_file_types << "\","
              << "\"bypassed_urls\":[";
         for (size_t i = 0; i < bypassed.size(); ++i) {
-            json << "\"" << bypassed[i] << "\"";
+            std::string esc = bypassed[i];
+            std::string clean_esc;
+            for (char c : esc) {
+                if (c == '"') clean_esc += "\\\"";
+                else if (c == '\\') clean_esc += "\\\\";
+                else clean_esc += c;
+            }
+            json << "\"" << clean_esc << "\"";
             if (i + 1 < bypassed.size()) json << ",";
         }
         json << "]}";
