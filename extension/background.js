@@ -620,8 +620,7 @@ function shouldCaptureDownload(downloadItem, autoCapture, captureFileTypes) {
         }
     }
 
-    // 3. Ignore non-HTTP/HTTPS URLs
-    const url = downloadItem.finalUrl || downloadItem.url || '';
+    // 3. Ignore non-HTTP/HTTPS URLs (url already declared above at step 0)
     if (!url || url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('chrome-extension:') || url.startsWith('chrome:') || url.startsWith('edge:')) {
         return false;
     }
