@@ -542,6 +542,9 @@
             break;
         }
     }
+    if (source_url.empty() && _urlLabel && _urlLabel.stringValue.length > 0) {
+        source_url = std::string([_urlLabel.stringValue UTF8String]);
+    }
     if (source_url.empty()) return;
 
     // 1. Add URL to bypassed list in orchestrator

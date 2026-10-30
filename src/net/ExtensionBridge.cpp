@@ -303,7 +303,11 @@ void ExtensionBridge::handle_client(int client_fd) {
         if (referer.empty()) referer = page_url;
 
         if (!url.empty()) {
-            std::string new_id = orchestrator_->add_download(url, filename, "", size_bytes, cookies, user_agent, referer);
+            if (orchestrator_->is_url_bypassed(url)) {
+                std::cout << "[UDM Bridge] URL is bypassed by user request: " << url << ". Allowing native browser download." << std::endl;
+                response_body = "{\"success\":false,\"fallback_to_browser\":true,\"bypassed\":true}";
+            } else {
+                std::string new_id = orchestrator_->add_download(url, filename, "", size_bytes, cookies, user_agent, referer);
             auto task = orchestrator_->get_task(new_id);
             if (task) {
                 // If probe hasn't run yet, run quick check to detect Cloudflare / bot protection blocks
@@ -327,7 +331,8 @@ void ExtensionBridge::handle_client(int client_fd) {
             if (response_body.empty()) {
                 response_body = "{\"success\":true,\"id\":\"" + new_id + "\"}";
             }
-        } else {
+        }
+    } else {
             status_line = "HTTP/1.1 400 Bad Request";
             response_body = "{\"error\":\"Missing URL or torrentId\"}";
         }
