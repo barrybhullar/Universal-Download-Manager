@@ -337,6 +337,18 @@ bool DownloadTask::is_streaming_url(const std::string& url, const turbobond::App
     return false;
 }
 
+static std::string extract_chrome_major_version(const std::string& ua) {
+    size_t pos = ua.find("Chrome/");
+    if (pos != std::string::npos) {
+        size_t start = pos + 7;
+        size_t dot = ua.find('.', start);
+        if (dot != std::string::npos && (dot - start) <= 4) {
+            return ua.substr(start, dot - start);
+        }
+    }
+    return "131";
+}
+
 bool DownloadTask::probe_remote_file() {
     if ((!is_running_ && !is_probing_) || is_paused_) {
         return false;
@@ -417,7 +429,9 @@ bool DownloadTask::probe_remote_file() {
         headers = curl_slist_append(headers, "Sec-Fetch-Dest: empty");
         headers = curl_slist_append(headers, "Accept: */*");
     } else {
-        headers = curl_slist_append(headers, "Sec-CH-UA: \"Chromium\";v=\"130\", \"Google Chrome\";v=\"130\", \"Not?A_Brand\";v=\"99\"");
+        std::string chrome_ver = extract_chrome_major_version(user_agent_.empty() ? BROWSER_USER_AGENT : user_agent_);
+        std::string sec_ch_ua = "\"Google Chrome\";v=\"" + chrome_ver + "\", \"Chromium\";v=\"" + chrome_ver + "\", \"Not_A Brand\";v=\"24\"";
+        headers = curl_slist_append(headers, ("Sec-CH-UA: " + sec_ch_ua).c_str());
         headers = curl_slist_append(headers, "Sec-CH-UA-Mobile: ?0");
 #ifdef _WIN32
         headers = curl_slist_append(headers, "Sec-CH-UA-Platform: \"Windows\"");
@@ -425,14 +439,15 @@ bool DownloadTask::probe_remote_file() {
         headers = curl_slist_append(headers, "Sec-CH-UA-Platform: \"macOS\"");
 #endif
         headers = curl_slist_append(headers, "Upgrade-Insecure-Requests: 1");
-        headers = curl_slist_append(headers, "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8");
+        headers = curl_slist_append(headers, "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7");
         headers = curl_slist_append(headers, "Accept-Language: en-US,en;q=0.9");
-        headers = curl_slist_append(headers, "Sec-Fetch-Site: same-site");
+        headers = curl_slist_append(headers, "Sec-Fetch-Site: cross-site");
         headers = curl_slist_append(headers, "Sec-Fetch-Mode: navigate");
         headers = curl_slist_append(headers, "Sec-Fetch-Dest: document");
         headers = curl_slist_append(headers, "Sec-Fetch-User: ?1");
     }
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_SSL_CIPHER_LIST, "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305");
 
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 4L);
@@ -1578,7 +1593,9 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
         http_headers = curl_slist_append(http_headers, "Sec-Fetch-Dest: video");
         http_headers = curl_slist_append(http_headers, "Accept: */*");
     } else {
-        http_headers = curl_slist_append(http_headers, "Sec-CH-UA: \"Chromium\";v=\"130\", \"Google Chrome\";v=\"130\", \"Not?A_Brand\";v=\"99\"");
+        std::string chrome_ver = extract_chrome_major_version(user_agent_.empty() ? BROWSER_USER_AGENT : user_agent_);
+        std::string sec_ch_ua = "\"Google Chrome\";v=\"" + chrome_ver + "\", \"Chromium\";v=\"" + chrome_ver + "\", \"Not_A Brand\";v=\"24\"";
+        http_headers = curl_slist_append(http_headers, ("Sec-CH-UA: " + sec_ch_ua).c_str());
         http_headers = curl_slist_append(http_headers, "Sec-CH-UA-Mobile: ?0");
 #ifdef _WIN32
         http_headers = curl_slist_append(http_headers, "Sec-CH-UA-Platform: \"Windows\"");
@@ -1586,14 +1603,15 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
         http_headers = curl_slist_append(http_headers, "Sec-CH-UA-Platform: \"macOS\"");
 #endif
         http_headers = curl_slist_append(http_headers, "Upgrade-Insecure-Requests: 1");
-        http_headers = curl_slist_append(http_headers, "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8");
+        http_headers = curl_slist_append(http_headers, "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7");
         http_headers = curl_slist_append(http_headers, "Accept-Language: en-US,en;q=0.9");
-        http_headers = curl_slist_append(http_headers, "Sec-Fetch-Site: same-site");
+        http_headers = curl_slist_append(http_headers, "Sec-Fetch-Site: cross-site");
         http_headers = curl_slist_append(http_headers, "Sec-Fetch-Mode: navigate");
         http_headers = curl_slist_append(http_headers, "Sec-Fetch-Dest: document");
         http_headers = curl_slist_append(http_headers, "Sec-Fetch-User: ?1");
     }
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, http_headers);
+    curl_easy_setopt(curl, CURLOPT_SSL_CIPHER_LIST, "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305");
     if (supports_ranges_ && record_.total_size > 0 && end >= start) {
         std::string range_str = std::to_string(start) + "-" + std::to_string(end);
         curl_easy_setopt(curl, CURLOPT_RANGE, range_str.c_str());

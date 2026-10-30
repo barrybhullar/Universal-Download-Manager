@@ -532,12 +532,22 @@ function isBypassed(url) {
 // Comprehensive multi-origin and domain cookie collector
 async function getComprehensiveCookies(downloadUrl, referrerUrl) {
     const cookieMap = new Map();
-    const queries = [];
+    let rootDomain = '';
 
+    try {
+        if (downloadUrl) {
+            const h = new URL(downloadUrl).hostname;
+            const parts = h.split('.');
+            if (parts.length >= 2) rootDomain = parts.slice(-2).join('.').toLowerCase();
+        }
+    } catch (_) {}
+
+    // 1. Direct queries for download URL and referrer URL
+    const queries = [];
     if (downloadUrl) queries.push({ url: downloadUrl });
     if (referrerUrl && referrerUrl.startsWith('http')) queries.push({ url: referrerUrl });
 
-    // Extract root domains & hostnames
+    // Extract all hostnames & parent domains
     const hosts = [];
     try {
         if (downloadUrl) hosts.push(new URL(downloadUrl).hostname);
@@ -572,6 +582,23 @@ async function getComprehensiveCookies(downloadUrl, referrerUrl) {
             }
         } catch (_) {}
     }
+
+    // 2. Global cookie scan for any cookie belonging to this root domain (captures cf_clearance, subdomains, etc.)
+    try {
+        if (rootDomain) {
+            const allCookies = await chrome.cookies.getAll({});
+            if (allCookies && allCookies.length > 0) {
+                for (const c of allCookies) {
+                    if (c && c.name && c.value !== undefined) {
+                        const d = (c.domain || '').replace(/^\.+/, '').toLowerCase();
+                        if (d === rootDomain || d.endsWith('.' + rootDomain) || rootDomain.endsWith(d)) {
+                            cookieMap.set(c.name, c.value);
+                        }
+                    }
+                }
+            }
+        }
+    } catch (_) {}
 
     if (cookieMap.size === 0) return '';
     return Array.from(cookieMap.entries()).map(([k, v]) => `${k}=${v}`).join('; ');
@@ -744,14 +771,25 @@ if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
 
                 const sizeBytes = downloadItem.fileSize || downloadItem.totalBytes || downloadItem.sizeBytes || (cached ? cached.contentLength : 0);
 
-                // Fallback effective referrer to active tab URL if downloadItem.referrer is empty
+                // Fallback effective referrer to active tab URL or any matching domain tab
                 let effectiveReferrer = downloadItem.referrer || '';
                 if (!effectiveReferrer) {
                     try {
-                        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-                        if (tabs && tabs[0] && tabs[0].url && tabs[0].url.startsWith('http')) {
+                        let tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+                        if (!tabs || tabs.length === 0) tabs = await chrome.tabs.query({ active: true });
+                        if (!tabs || tabs.length === 0) {
+                            const allTabs = await chrome.tabs.query({});
+                            const root = new URL(url).hostname.split('.').slice(-2).join('.').toLowerCase();
+                            const matching = allTabs.find(t => t.url && t.url.toLowerCase().includes(root));
+                            if (matching) effectiveReferrer = matching.url;
+                        } else if (tabs[0] && tabs[0].url && tabs[0].url.startsWith('http')) {
                             effectiveReferrer = tabs[0].url;
                         }
+                    } catch (_) {}
+                }
+                if (!effectiveReferrer) {
+                    try {
+                        effectiveReferrer = new URL(url).origin + '/';
                     } catch (_) {}
                 }
 
@@ -833,14 +871,25 @@ chrome.downloads.onCreated.addListener(async (downloadItem) => {
 
         const sizeBytes = downloadItem.fileSize || downloadItem.totalBytes || downloadItem.sizeBytes || (cached ? cached.contentLength : 0);
 
-        // Fallback effective referrer to active tab URL if downloadItem.referrer is empty
+        // Fallback effective referrer to active tab URL or any matching domain tab
         let effectiveReferrer = downloadItem.referrer || '';
         if (!effectiveReferrer) {
             try {
-                const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-                if (tabs && tabs[0] && tabs[0].url && tabs[0].url.startsWith('http')) {
+                let tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+                if (!tabs || tabs.length === 0) tabs = await chrome.tabs.query({ active: true });
+                if (!tabs || tabs.length === 0) {
+                    const allTabs = await chrome.tabs.query({});
+                    const root = new URL(url).hostname.split('.').slice(-2).join('.').toLowerCase();
+                    const matching = allTabs.find(t => t.url && t.url.toLowerCase().includes(root));
+                    if (matching) effectiveReferrer = matching.url;
+                } else if (tabs[0] && tabs[0].url && tabs[0].url.startsWith('http')) {
                     effectiveReferrer = tabs[0].url;
                 }
+            } catch (_) {}
+        }
+        if (!effectiveReferrer) {
+            try {
+                effectiveReferrer = new URL(url).origin + '/';
             } catch (_) {}
         }
 

@@ -308,29 +308,15 @@ void ExtensionBridge::handle_client(int client_fd) {
                 response_body = "{\"success\":false,\"fallback_to_browser\":true,\"bypassed\":true}";
             } else {
                 std::string new_id = orchestrator_->add_download(url, filename, "", size_bytes, cookies, user_agent, referer);
-            auto task = orchestrator_->get_task(new_id);
-            if (task) {
-                // If probe hasn't run yet, run quick check to detect Cloudflare / bot protection blocks
-                if (task->get_last_http_code() == 0 && !task->is_running()) {
-                    task->set_probing(true);
-                    task->probe_remote_file();
-                    task->set_probing(false);
-                }
-                int code = task->get_last_http_code();
-                if (code == 403 || code == 401) {
-                    std::cout << "[UDM Bridge] Remote server returned HTTP " << code << " (Cloudflare/Auth) for: " << url << ". Recommending browser fallback." << std::endl;
-                    orchestrator_->discard_download(new_id);
-                    orchestrator_->add_bypassed_url(url);
-                    std::string clean = url.substr(0, url.find_first_of("?#"));
-                    if (!clean.empty() && clean != url) {
-                        orchestrator_->add_bypassed_url(clean);
+                auto task = orchestrator_->get_task(new_id);
+                if (task) {
+                    if (task->get_last_http_code() == 0 && !task->is_running()) {
+                        task->set_probing(true);
+                        task->probe_remote_file();
+                        task->set_probing(false);
                     }
-                    response_body = "{\"success\":false,\"fallback_to_browser\":true,\"http_code\":" + std::to_string(code) + ",\"error\":\"HTTP " + std::to_string(code) + " Forbidden (Cloudflare protection requires native browser download)\"}";
                 }
-            }
-            if (response_body.empty()) {
                 response_body = "{\"success\":true,\"id\":\"" + new_id + "\"}";
-            }
         }
     } else {
             status_line = "HTTP/1.1 400 Bad Request";
