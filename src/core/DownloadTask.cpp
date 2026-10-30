@@ -351,8 +351,8 @@ bool DownloadTask::probe_remote_file() {
     }
 
     bool has_dummy_filename = (record_.filename.rfind("download_", 0) == 0 || record_.filename.ends_with(".bin") || record_.filename.rfind("Document_", 0) == 0);
-    // If total_size was already provided and filename is known, trust it!
-    if (get_total_size() > 0 && !has_dummy_filename) {
+    // If total_size was already provided and filename is known, trust it (unless active probe requested)!
+    if (get_total_size() > 0 && !has_dummy_filename && !is_probing_) {
         supports_ranges_ = true;
         return true;
     }
@@ -954,7 +954,7 @@ void DownloadTask::run() {
             }
 
             // Fatal auth failure detection (HTTP 403 / 401 Forbidden)
-            if (fatal_auth_errors_.load() >= 3 && current == 0) {
+            if ((fatal_auth_errors_.load() >= 1 || last_http_code_ == 403 || last_http_code_ == 401) && current == 0) {
                 {
                     std::lock_guard<std::mutex> lock(record_mutex_);
                     record_.status = "error";

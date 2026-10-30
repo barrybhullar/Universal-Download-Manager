@@ -454,15 +454,21 @@
         if (target->total_size > 0 && target->downloaded_size >= target->total_size) {
             _statusLabel.stringValue = @"Assembling downloaded pieces...";
             _statusLabel.textColor = [NSColor systemBlueColor];
+            _browserDownloadBtn.hidden = YES;
         } else {
             _statusLabel.stringValue = @"Receiving data...";
             _statusLabel.textColor = [NSColor colorWithCalibratedRed:0.0 green:0.35 blue:0.85 alpha:1.0];
+            // If download hasn't received any data yet, allow 1-click fallback to browser
+            if (target->downloaded_size == 0) {
+                _browserDownloadBtn.hidden = NO;
+            } else {
+                _browserDownloadBtn.hidden = YES;
+            }
         }
         _pauseBtn.title = @"Pause";
         _pauseBtn.enabled = YES;
         _cancelBtn.title = @"Cancel";
         _openFolderBtn.hidden = YES;
-        _browserDownloadBtn.hidden = YES;
     } else if (target->status == "completed") {
         _statusLabel.stringValue = @"Complete";
         _statusLabel.textColor = [NSColor systemGreenColor];
@@ -492,7 +498,11 @@
         _pauseBtn.enabled = YES;
         _cancelBtn.title = @"Close";
         _openFolderBtn.hidden = YES;
-        _browserDownloadBtn.hidden = YES;
+        if (target->downloaded_size == 0) {
+            _browserDownloadBtn.hidden = NO;
+        } else {
+            _browserDownloadBtn.hidden = YES;
+        }
     }
 
     double t_mb = static_cast<double>(target->total_size) / (1024.0 * 1024.0);
