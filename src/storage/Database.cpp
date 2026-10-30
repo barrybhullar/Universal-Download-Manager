@@ -376,6 +376,7 @@ AppSettings Database::get_settings() {
         else if (k == "auto_suggest_folder") s.auto_suggest_folder = (v == "1");
         else if (k == "auto_retry_failed") s.auto_retry_failed = (v == "1");
         else if (k == "auto_remove_completed") s.auto_remove_completed = (v == "1");
+        else if (k == "auto_start_downloads") s.auto_start_downloads = (v == "1");
         else if (k == "capture_file_types" && !v.empty()) s.capture_file_types = v;
         else if (k == "streaming_domains" && !v.empty()) s.streaming_domains = v;
         else if (k == "streaming_method" && !v.empty()) s.streaming_method = v;
@@ -409,6 +410,7 @@ bool Database::save_settings(const AppSettings& settings) {
     set_val("auto_suggest_folder", settings.auto_suggest_folder ? "1" : "0");
     set_val("auto_retry_failed", settings.auto_retry_failed ? "1" : "0");
     set_val("auto_remove_completed", settings.auto_remove_completed ? "1" : "0");
+    set_val("auto_start_downloads", settings.auto_start_downloads ? "1" : "0");
     set_val("capture_file_types", settings.capture_file_types);
     set_val("streaming_domains", settings.streaming_domains);
     set_val("streaming_method", settings.streaming_method);

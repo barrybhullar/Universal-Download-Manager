@@ -26,6 +26,7 @@ static NSString* detectBinary(const std::string& customPath, const char* name) {
     NSButton* _suggestFolderCheck;
     NSButton* _retryFailedCheck;
     NSButton* _removeCompletedCheck;
+    NSButton* _autoStartCheck;
     NSTextField* _fileTypesField;
     NSPopUpButton* _streamingMethodPopup;
     NSPopUpButton* _streamingQualityPopup;
@@ -116,8 +117,15 @@ static NSString* detectBinary(const std::string& customPath, const char* name) {
     topBarCheck.state = NSControlStateValueOn;
     [viewGeneral addSubview:topBarCheck];
 
+    _autoStartCheck = [NSButton checkboxWithTitle:@"⚡ Automatically start downloads immediately without confirmation dialog (Silent Mode)"
+                                           target:nil
+                                           action:nil];
+    _autoStartCheck.frame = NSMakeRect(24, 182, 540, 24);
+    _autoStartCheck.state = settings.auto_start_downloads ? NSControlStateValueOn : NSControlStateValueOff;
+    [viewGeneral addSubview:_autoStartCheck];
+
     // Info Box
-    NSBox* bridgeBox = [[NSBox alloc] initWithFrame:NSMakeRect(24, 65, 540, 125)];
+    NSBox* bridgeBox = [[NSBox alloc] initWithFrame:NSMakeRect(24, 40, 540, 130)];
     bridgeBox.title = @"Native Extension Bridge";
     bridgeBox.titleFont = [NSFont systemFontOfSize:11 weight:NSFontWeightBold];
     
@@ -666,6 +674,7 @@ static NSString* detectBinary(const std::string& customPath, const char* name) {
     s.auto_suggest_folder = (_suggestFolderCheck.state == NSControlStateValueOn);
     s.auto_retry_failed = (_retryFailedCheck.state == NSControlStateValueOn);
     s.auto_remove_completed = (_removeCompletedCheck.state == NSControlStateValueOn);
+    s.auto_start_downloads = (_autoStartCheck.state == NSControlStateValueOn);
     if (_fileTypesField) {
         s.capture_file_types = std::string([_fileTypesField.stringValue UTF8String]);
     }

@@ -195,6 +195,11 @@
     bool _isFirstRefresh;
     BOOL _isUpdatingSelection;
 
+    // Auto-Start & Torrent controls
+    NSImageView* _autoStartImgView;
+    NSTextField* _autoStartLbl;
+    NSMenuItem* _autoStartMenuItem;
+
     // Scheduler controls
     BOOL _schedulerActive;
     NSString* _schedulerStartTime;
@@ -230,6 +235,7 @@
     window.minSize = NSMakeSize(1020, 560);
     window.releasedWhenClosed = NO;
     window.delegate = self;
+    [window registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSPasteboardTypeString]];
 
     self = [super initWithWindow:window];
     if (self) {
@@ -336,6 +342,16 @@
     NSMenuItem* addItem = [[NSMenuItem alloc] initWithTitle:@"Add Download URL..." action:@selector(onAddDownloadClicked) keyEquivalent:@"n"];
     [addItem setTarget:self];
     [menu addItem:addItem];
+
+    NSMenuItem* addTorrentItem = [[NSMenuItem alloc] initWithTitle:@"Open .torrent File..." action:@selector(onOpenTorrentClicked) keyEquivalent:@"o"];
+    [addTorrentItem setTarget:self];
+    [menu addItem:addTorrentItem];
+
+    _autoStartMenuItem = [[NSMenuItem alloc] initWithTitle:@"Auto-Start Downloads (Silent Mode)" action:@selector(onToggleAutoStartClicked) keyEquivalent:@""];
+    [_autoStartMenuItem setTarget:self];
+    turbobond::AppSettings curS = _orchestrator ? _orchestrator->get_settings() : turbobond::AppSettings{};
+    _autoStartMenuItem.state = curS.auto_start_downloads ? NSControlStateValueOn : NSControlStateValueOff;
+    [menu addItem:_autoStartMenuItem];
 
     NSMenuItem* openFolderItem = [[NSMenuItem alloc] initWithTitle:@"Open Downloads Folder" action:@selector(onOpenDownloadsFolderClicked) keyEquivalent:@"o"];
     [openFolderItem setTarget:self];
@@ -481,6 +497,36 @@
             }
         }
 
+        // File menu
+        NSMenuItem* fileItem = [menubar itemWithTitle:@"File"];
+        if (!fileItem) {
+            fileItem = [[NSMenuItem alloc] initWithTitle:@"File" action:nil keyEquivalent:@""];
+            NSMenu* fileMenu = [[NSMenu alloc] initWithTitle:@"File"];
+
+            NSMenuItem* addUrl = [[NSMenuItem alloc] initWithTitle:@"Add Download URL..." action:@selector(onAddDownloadClicked) keyEquivalent:@"n"];
+            addUrl.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+            addUrl.target = self;
+            [fileMenu addItem:addUrl];
+
+            NSMenuItem* openTorr = [[NSMenuItem alloc] initWithTitle:@"Open .torrent File..." action:@selector(onOpenTorrentClicked) keyEquivalent:@"o"];
+            openTorr.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+            openTorr.target = self;
+            [fileMenu addItem:openTorr];
+
+            [fileMenu addItem:[NSMenuItem separatorItem]];
+
+            NSMenuItem* autoSt = [[NSMenuItem alloc] initWithTitle:@"Auto-Start Downloads (Silent Mode)" action:@selector(onToggleAutoStartClicked) keyEquivalent:@"t"];
+            autoSt.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+            autoSt.target = self;
+            turbobond::AppSettings s = _orchestrator ? _orchestrator->get_settings() : turbobond::AppSettings{};
+            autoSt.state = s.auto_start_downloads ? NSControlStateValueOn : NSControlStateValueOff;
+            [fileMenu addItem:autoSt];
+
+            [fileItem setSubmenu:fileMenu];
+            NSInteger insertIdx = MIN((NSInteger)1, menubar.numberOfItems);
+            [menubar insertItem:fileItem atIndex:insertIdx];
+        }
+
         // Edit menu
         NSMenuItem* editItem = [menubar itemWithTitle:@"Edit"];
         if (!editItem) {
@@ -624,6 +670,7 @@
     };
 
     addSquareBtn(@"Add URL",     @"Add URL — Download new file, torrent, or video stream", @"plus.circle.fill",       [NSColor colorWithRed:0.18 green:0.75 blue:0.45 alpha:1.0], @selector(onAddDownloadClicked));
+    addSquareBtn(@"Open Torrent", @"Open Torrent — Select and download a .torrent file from disk", @"arrow.down.doc.fill", [NSColor colorWithRed:0.58 green:0.35 blue:0.95 alpha:1.0], @selector(onOpenTorrentClicked));
     addSquareBtn(@"Resume",      @"Resume — Resume selected paused download", @"play.circle.fill",        [NSColor colorWithRed:0.10 green:0.65 blue:0.30 alpha:1.0], @selector(onResumeSelectedClicked));
     addSquareBtn(@"Stop",        @"Stop — Pause selected active download", @"stop.circle.fill",        [NSColor colorWithRed:0.95 green:0.35 blue:0.10 alpha:1.0], @selector(onPauseSelectedClicked));
     addSquareBtn(@"Stop All",    @"Stop All — Pause all running downloads", @"hand.raised.fill",        [NSColor colorWithRed:0.88 green:0.18 blue:0.18 alpha:1.0], @selector(onPauseAllClicked));
@@ -634,6 +681,57 @@
     addSquareBtn(@"Open Folder", @"Open Folder — Reveal downloaded file in Finder", @"folder.fill",             [NSColor colorWithRed:0.25 green:0.65 blue:0.95 alpha:1.0], @selector(onOpenFolderClicked));
     addSep();
     addSquareBtn(@"Options",     @"Options — Settings, network bonding & preferences", @"gearshape.fill",          [NSColor colorWithRed:0.55 green:0.28 blue:0.88 alpha:1.0], @selector(onPreferencesClicked));
+
+    // Auto-Start Toggle Button
+    turbobond::AppSettings initSettings = _orchestrator ? _orchestrator->get_settings() : turbobond::AppSettings{};
+    BOOL isAutoStartOn = initSettings.auto_start_downloads;
+    NSColor* autoStartColor = isAutoStartOn ? [NSColor colorWithRed:0.10 green:0.75 blue:0.35 alpha:1.0] : [NSColor colorWithRed:0.55 green:0.55 blue:0.60 alpha:1.0];
+
+    NSView* autoContainer = [[NSView alloc] initWithFrame:NSMakeRect(curX, 4, btnW, btnH)];
+    autoContainer.wantsLayer = YES;
+    autoContainer.layer.cornerRadius = 5;
+    autoContainer.layer.backgroundColor = [[NSColor clearColor] CGColor];
+    autoContainer.toolTip = @"Auto-Start — Toggle automatic download start without confirmation dialog";
+
+    _autoStartImgView = [[NSImageView alloc] initWithFrame:NSMakeRect(0, 20, btnW, 32)];
+    _autoStartImgView.imageAlignment = NSImageAlignCenter;
+    _autoStartImgView.imageScaling = NSImageScaleProportionallyDown;
+    if (@available(macOS 11.0, *)) {
+        NSImageSymbolConfiguration* sizeCfg = [NSImageSymbolConfiguration configurationWithPointSize:24 weight:NSFontWeightMedium scale:NSImageSymbolScaleLarge];
+        NSImage* img = [[NSImage imageWithSystemSymbolName:@"bolt.circle.fill" accessibilityDescription:@"Auto-Start"] imageWithSymbolConfiguration:sizeCfg];
+        _autoStartImgView.image = img;
+        _autoStartImgView.contentTintColor = autoStartColor;
+    }
+    [autoContainer addSubview:_autoStartImgView];
+
+    _autoStartLbl = [[NSTextField alloc] initWithFrame:NSMakeRect(1, 3, btnW - 2, 15)];
+    _autoStartLbl.stringValue = isAutoStartOn ? @"Auto: ON" : @"Auto: OFF";
+    _autoStartLbl.alignment = NSTextAlignmentCenter;
+    _autoStartLbl.font = [NSFont systemFontOfSize:10 weight:NSFontWeightBold];
+    _autoStartLbl.editable = NO;
+    _autoStartLbl.bezeled = NO;
+    _autoStartLbl.drawsBackground = NO;
+    _autoStartLbl.textColor = isAutoStartOn ? [NSColor colorWithRed:0.10 green:0.75 blue:0.35 alpha:1.0] : [NSColor secondaryLabelColor];
+    _autoStartLbl.lineBreakMode = NSLineBreakByTruncatingTail;
+    _autoStartLbl.toolTip = autoContainer.toolTip;
+    [autoContainer addSubview:_autoStartLbl];
+
+    NSButton* autoBtn = [[NSButton alloc] initWithFrame:NSMakeRect(0, 0, btnW, btnH)];
+    autoBtn.title = @"";
+    autoBtn.bordered = NO;
+    autoBtn.bezelStyle = NSBezelStyleShadowlessSquare;
+    autoBtn.target = self;
+    autoBtn.action = @selector(onToggleAutoStartClicked);
+    autoBtn.wantsLayer = YES;
+    autoBtn.layer.backgroundColor = [[NSColor clearColor] CGColor];
+    autoBtn.toolTip = autoContainer.toolTip;
+    [autoContainer addSubview:autoBtn];
+
+    NSTrackingArea* autoTa = [[NSTrackingArea alloc] initWithRect:NSMakeRect(0, 0, btnW, btnH) options:(NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways) owner:autoContainer userInfo:@{@"btn": autoBtn}];
+    [autoContainer addTrackingArea:autoTa];
+    [header addSubview:autoContainer];
+    curX += btnW + 2;
+
     addSquareBtn(@"Scheduler",   @"Scheduler — Set download timers and queue rules", @"clock.fill",              [NSColor colorWithRed:0.90 green:0.30 blue:0.42 alpha:1.0], @selector(onSchedulerClicked));
     addSep();
     addSquareBtn(@"Start Qu...", @"Start Queue — Start downloading all queued tasks", @"arrow.down.circle.fill",  [NSColor colorWithRed:0.12 green:0.56 blue:0.88 alpha:1.0], @selector(onStartQueueClicked));
@@ -946,9 +1044,10 @@
 - (void)onAddDownloadClicked {
     NSAlert* alert = [[NSAlert alloc] init];
     alert.messageText = @"Enter new address to download";
-    alert.informativeText = @"Address (URL):";
+    alert.informativeText = @"Address (URL, Magnet, or local .torrent path):";
     [alert addButtonWithTitle:@"OK"];
     [alert addButtonWithTitle:@"Cancel"];
+    [alert addButtonWithTitle:@"Browse .torrent..."];
 
     NSTextField* input = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 440, 24)];
     NSPasteboard* pb = [NSPasteboard generalPasteboard];
@@ -958,12 +1057,133 @@
     }
     alert.accessoryView = input;
 
-    if ([alert runModal] == NSAlertFirstButtonReturn) {
+    NSModalResponse resp = [alert runModal];
+    if (resp == NSAlertFirstButtonReturn) {
         NSString* urlStr = [input.stringValue stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if (urlStr.length > 0) {
+        if ([urlStr hasPrefix:@"file://"]) {
+            urlStr = [NSURL URLWithString:urlStr].path;
+        }
+        if ([urlStr.lowercaseString hasSuffix:@".torrent"] && [[NSFileManager defaultManager] fileExistsAtPath:urlStr]) {
+            if (_orchestrator) {
+                _orchestrator->add_torrent_file(std::string([urlStr UTF8String]));
+                [self refreshDownloads];
+            }
+        } else if (urlStr.length > 0 && _orchestrator) {
             _orchestrator->prebuffer_download(std::string([urlStr UTF8String]));
         }
+    } else if (resp == NSAlertThirdButtonReturn) {
+        [self onOpenTorrentClicked];
     }
+}
+
+- (void)onOpenTorrentClicked {
+    NSOpenPanel* panel = [NSOpenPanel openPanel];
+    panel.canChooseFiles = YES;
+    panel.canChooseDirectories = NO;
+    panel.allowsMultipleSelection = YES;
+    panel.allowedFileTypes = @[@"torrent"];
+    panel.prompt = @"Open Torrent";
+    panel.message = @"Select one or more .torrent files to start downloading:";
+
+    if ([panel runModal] == NSModalResponseOK) {
+        for (NSURL* url in panel.URLs) {
+            if (url.isFileURL && _orchestrator) {
+                std::string tid = _orchestrator->add_torrent_file(std::string([url.path UTF8String]));
+                if (!tid.empty()) {
+                    std::cout << "[UDM] Successfully added torrent: " << [url.lastPathComponent UTF8String] << std::endl;
+                }
+            }
+        }
+        [self refreshDownloads];
+    }
+}
+
+- (void)updateAutoStartUI {
+    if (!_orchestrator) return;
+    auto s = _orchestrator->get_settings();
+    BOOL isOn = s.auto_start_downloads;
+    if (_autoStartLbl) {
+        _autoStartLbl.stringValue = isOn ? @"Auto: ON" : @"Auto: OFF";
+        _autoStartLbl.textColor = isOn ? [NSColor colorWithCalibratedRed:0.1 green:0.80 blue:0.35 alpha:1.0] : [NSColor secondaryLabelColor];
+    }
+    if (_autoStartImgView) {
+        _autoStartImgView.contentTintColor = isOn ? [NSColor colorWithCalibratedRed:0.1 green:0.80 blue:0.35 alpha:1.0] : [NSColor colorWithCalibratedRed:0.55 green:0.55 blue:0.60 alpha:1.0];
+    }
+    if (_autoStartMenuItem) {
+        _autoStartMenuItem.state = isOn ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+}
+
+- (void)onToggleAutoStartClicked {
+    if (!_orchestrator) return;
+    auto s = _orchestrator->get_settings();
+    s.auto_start_downloads = !s.auto_start_downloads;
+    _orchestrator->save_settings(s);
+    [self updateAutoStartUI];
+
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.messageText = s.auto_start_downloads ? @"⚡ Auto-Start Enabled (Silent Mode)" : @"⚡ Auto-Start Disabled";
+    alert.informativeText = s.auto_start_downloads ?
+        @"New downloads will start immediately without opening the confirmation dialog." :
+        @"New downloads will now display the confirmation dialog for folder selection and review.";
+    [alert addButtonWithTitle:@"OK"];
+    [alert runModal];
+}
+
+// MARK: - Drag & Drop Destination
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    NSPasteboard* pb = [sender draggingPasteboard];
+    if ([pb canReadObjectForClasses:@[[NSURL class], [NSString class]] options:nil]) {
+        return NSDragOperationCopy;
+    }
+    return NSDragOperationNone;
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    NSPasteboard* pb = [sender draggingPasteboard];
+    NSArray<NSURL*>* urls = [pb readObjectsForClasses:@[[NSURL class]] options:nil];
+    BOOL handled = NO;
+    if (urls && urls.count > 0) {
+        for (NSURL* url in urls) {
+            if (url.isFileURL && [url.pathExtension.lowercaseString isEqualToString:@"torrent"]) {
+                if (_orchestrator) {
+                    _orchestrator->add_torrent_file(std::string([url.path UTF8String]));
+                    handled = YES;
+                }
+            } else if ([url.scheme.lowercaseString isEqualToString:@"magnet"]) {
+                if (_orchestrator) {
+                    _orchestrator->add_magnet(std::string([url.absoluteString UTF8String]));
+                    handled = YES;
+                }
+            } else if ([url.scheme.lowercaseString hasPrefix:@"http"]) {
+                if (_orchestrator) {
+                    _orchestrator->prebuffer_download(std::string([url.absoluteString UTF8String]));
+                    handled = YES;
+                }
+            }
+        }
+    }
+    if (!handled) {
+        NSString* str = [pb stringForType:NSPasteboardTypeString];
+        if (str && str.length > 0) {
+            NSString* trimmed = [str stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if ([trimmed hasPrefix:@"magnet:"]) {
+                if (_orchestrator) {
+                    _orchestrator->add_magnet(std::string([trimmed UTF8String]));
+                    handled = YES;
+                }
+            } else if ([trimmed hasPrefix:@"http://"] || [trimmed hasPrefix:@"https://"]) {
+                if (_orchestrator) {
+                    _orchestrator->prebuffer_download(std::string([trimmed UTF8String]));
+                    handled = YES;
+                }
+            }
+        }
+    }
+    if (handled) {
+        [self refreshDownloads];
+    }
+    return handled;
 }
 
 - (void)showConfirmationForDownloadId:(NSString*)downloadId url:(NSString*)url filename:(NSString*)filename destDir:(NSString*)destDir {

@@ -59,6 +59,43 @@
     return YES;
 }
 
+- (BOOL)application:(NSApplication *)sender openFile:(NSString *)filename {
+    if (!filename) return NO;
+    if ([[filename pathExtension].lowercaseString isEqualToString:@"torrent"]) {
+        if (_orchestrator) {
+            std::string id = _orchestrator->add_torrent_file([filename UTF8String]);
+            if (_mainController) {
+                [_mainController showMainWindow];
+                [_mainController refreshDownloads];
+            }
+            return !id.empty();
+        }
+    }
+    return NO;
+}
+
+- (void)application:(NSApplication *)application openFiles:(NSArray<NSString *> *)filenames {
+    for (NSString* fn in filenames) {
+        [self application:application openFile:fn];
+    }
+}
+
+- (void)application:(NSApplication *)application openURLs:(NSArray<NSURL *> *)urls {
+    for (NSURL* url in urls) {
+        if ([url.scheme.lowercaseString isEqualToString:@"magnet"]) {
+            if (_orchestrator) {
+                _orchestrator->add_magnet([url.absoluteString UTF8String]);
+                if (_mainController) {
+                    [_mainController showMainWindow];
+                    [_mainController refreshDownloads];
+                }
+            }
+        } else if (url.isFileURL) {
+            [self application:application openFile:url.path];
+        }
+    }
+}
+
 - (void)applicationWillTerminate:(NSNotification *)notification {
     if (_bridge) {
         _bridge->stop();

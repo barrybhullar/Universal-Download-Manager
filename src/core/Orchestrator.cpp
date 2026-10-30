@@ -476,6 +476,15 @@ std::string Orchestrator::prebuffer_download(const std::string& url, const std::
 
 fire_callback:
     // Rule 2: NEVER invoke UI callbacks while holding mutex_. Unlock first, then fire callback.
+    {
+        AppSettings cur_settings = db_->get_settings();
+        if (cur_settings.auto_start_downloads) {
+            std::cout << "[UDM] Auto-Start is ON: Starting download immediately without confirmation: " << rec_filename << " (" << rec_id << ")" << std::endl;
+            commit_download(rec_id, rec_filename, rec_dest_dir);
+            return rec_id;
+        }
+    }
+
     if (cb_to_fire) {
         cb_to_fire(rec_id, rec_url, rec_filename, rec_dest_dir);
     } else {

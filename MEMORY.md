@@ -1,16 +1,20 @@
 # System Memory & Active State
 
 ## Current Focus
-Phase 22 Completed:
-1. Full Root Domain Cookie Aggregation, Dynamic Sec-CH-UA, and Native UDM Downloading:
-   - In `extension/background.js`: Upgraded `getComprehensiveCookies` with a global cookie scan filtering by the root domain (`sonniss.com`). This captures all subdomains (`gdc.sonniss.com`, `downloads.sonniss.com`), host-only cookies, `cf_clearance`, and session auth cookies.
-   - Upgraded `effectiveReferrer` lookup to inspect active and focused tabs across all windows and match domain tabs, preventing empty Referer headers on cross-site downloads.
-   - In `src/core/DownloadTask.cpp`: Added dynamic Chrome major version extraction from `user_agent_` so `Sec-CH-UA` precisely matches the user's browser version (preventing forgery detection). Set Chrome's standard TLS cipher suite list.
-   - In `src/net/ExtensionBridge.cpp`: Enabled UDM to retain downloads and attempt native multi-threaded acceleration rather than prematurely forcing browser fallback.
-   - Verified 5/5 regression suites pass. App installed to `/Applications/Universal Download Manager.app` and restarted.
-2. Invariant: Preserved `DownloadTask.cpp` throughput bonding and worker connection pooling intact.
+Phase 23 Completed:
+1. Native macOS .torrent File Association & In-App Torrent Opening:
+   - Updated `Makefile` with `CFBundleDocumentTypes` for `.torrent` (`application/x-bittorrent`, role `Editor`) and `CFBundleURLTypes` for `magnet:` links.
+   - Implemented `application:openFile:`, `application:openFiles:`, and `application:openURLs:` in `AppDelegate` (`src/main.mm`) to automatically dispatch `.torrent` files and magnet URLs directly to `Orchestrator::start_torrent()`.
+   - Added `Open Torrent` button on Top Toolbar (`arrow.down.doc.fill`), `File -> Open .torrent File...` (Cmd+O) in Menu Bar and Tray Menu.
+   - Added full Drag & Drop support to the main window (`NSDraggingDestination` for `.torrent` file URLs).
+   - Added "Browse .torrent..." button to the "Add Download URL" modal dialog.
+2. Auto-Start Downloads Toggle (Silent Mode):
+   - Added persistent setting `auto_start_downloads` in SQLite `Database.hpp` / `Database.cpp` (`AppSettings`).
+   - Integrated into `Orchestrator::prebuffer_download()`: when enabled, downloads immediately start/commit without triggering `DownloadConfirmationDialog`.
+   - Added 1-click `⚡ Auto: ON` / `⚡ Auto: OFF` toggle button on the Main Window Toolbar (`bolt.circle.fill`), `File -> Auto-Start Downloads (Silent Mode)` menu item, Tray menu item, and checkbox in `PreferencesWindow -> General`.
+3. Verification Cascade passed (5/5 unit & audit suites). App packaged, codesigned, installed, and launched.
 
 ## Current Milestones
-- [x] Phase 1-22 complete.
+- [x] Phase 1-23 complete.
 - [x] Verification Cascade passed (5/5 test suites).
 - [x] App rebuilt, packaged, codesigned, installed, and restarted.
