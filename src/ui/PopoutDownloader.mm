@@ -66,7 +66,13 @@
     [[NSColor lightGrayColor] setStroke];
     NSFrameRect(bounds);
 
-    if (_segments.empty()) return;
+    if (_segments.empty()) {
+        NSRect fillRect = NSMakeRect(0, 0, bounds.size.width, bounds.size.height);
+        NSGradient* blueGrad = [[NSGradient alloc] initWithStartingColor:[NSColor colorWithCalibratedRed:0.0 green:0.50 blue:0.90 alpha:1.0]
+                                                              endingColor:[NSColor colorWithCalibratedRed:0.2 green:0.75 blue:1.0 alpha:1.0]];
+        [blueGrad drawInRect:fillRect angle:90];
+        return;
+    }
 
     size_t count = _segments.size();
     CGFloat segWidth = bounds.size.width / static_cast<CGFloat>(count);

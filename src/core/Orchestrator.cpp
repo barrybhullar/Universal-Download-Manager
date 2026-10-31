@@ -591,6 +591,21 @@ std::shared_ptr<DownloadTask> Orchestrator::get_task(const std::string& id) {
     return nullptr;
 }
 
+bool Orchestrator::write_stream_chunk(const std::string& id, const char* data, size_t size, int64_t offset, bool is_eof, int64_t total_size) {
+    std::shared_ptr<DownloadTask> task;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
+        auto it = tasks_.find(id);
+        if (it != tasks_.end()) {
+            task = it->second;
+        }
+    }
+    if (task) {
+        return task->write_stream_chunk(data, size, offset, is_eof, total_size);
+    }
+    return false;
+}
+
 void Orchestrator::pause_download(const std::string& id) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (torrent_engine_ && torrent_engine_->has_torrent(id)) {

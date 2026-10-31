@@ -191,6 +191,13 @@ void DownloadTask::cancel() {
         kill(p, SIGTERM);
         kill(p, SIGKILL);
     }
+    {
+        std::lock_guard<std::mutex> slock(stream_mutex_);
+        if (stream_fd_ >= 0) {
+            close(stream_fd_);
+            stream_fd_ = -1;
+        }
+    }
     if (monitor_thread_.joinable()) {
         if (std::this_thread::get_id() != monitor_thread_.get_id()) {
             monitor_thread_.join();
@@ -594,8 +601,125 @@ bool DownloadTask::probe_remote_file() {
     return (get_total_size() > 0);
 }
 
+bool DownloadTask::write_stream_chunk(const char* data, size_t size, int64_t offset, bool is_eof, int64_t total_size) {
+    std::lock_guard<std::mutex> lock(stream_mutex_);
+
+    if (stream_fd_ < 0 && (!is_eof || (data && size > 0))) {
+        try {
+            std::filesystem::create_directories(record_.destination_dir);
+        } catch (...) {}
+        std::string full_dest_path = record_.destination_dir + "/" + record_.filename;
+        stream_fd_ = open(full_dest_path.c_str(), O_CREAT | O_WRONLY | (offset >= 0 ? 0 : O_APPEND), 0644);
+        if (stream_fd_ < 0) {
+            std::cerr << "[UDM Stream] Error opening destination file: " << full_dest_path << std::endl;
+            return false;
+        }
+    }
+
+    if (total_size > 0 && record_.total_size <= 0) {
+        std::lock_guard<std::mutex> rlock(record_mutex_);
+        record_.total_size = total_size;
+    }
+
+    if (data && size > 0 && stream_fd_ >= 0) {
+        ssize_t written = 0;
+        if (offset >= 0) {
+            written = pwrite(stream_fd_, data, size, offset);
+        } else {
+            written = write(stream_fd_, data, size);
+        }
+        if (written > 0) {
+            total_downloaded_.fetch_add(written);
+
+            auto now = std::chrono::steady_clock::now();
+            auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_stream_speed_calc_).count();
+            if (elapsed_ms >= 400) {
+                int64_t cur_bytes = total_downloaded_.load();
+                int64_t diff = cur_bytes - last_stream_bytes_;
+                if (elapsed_ms > 0) {
+                    record_.speed_bps = (diff * 1000) / elapsed_ms;
+                }
+                last_stream_speed_calc_ = now;
+                last_stream_bytes_ = cur_bytes;
+
+                if (record_.total_size > 0) {
+                    record_.progress = std::min(100.0, (static_cast<double>(cur_bytes) / record_.total_size) * 100.0);
+                    if (record_.speed_bps > 0) {
+                        int64_t remaining_bytes = record_.total_size - cur_bytes;
+                        int64_t eta_secs = remaining_bytes / record_.speed_bps;
+                        int h = static_cast<int>(eta_secs / 3600);
+                        int m = static_cast<int>((eta_secs % 3600) / 60);
+                        int s = static_cast<int>(eta_secs % 60);
+                        char buf[32];
+                        snprintf(buf, sizeof(buf), "%02d:%02d:%02d", h, m, s);
+                        record_.eta = buf;
+                    }
+                } else {
+                    record_.progress = 0.0;
+                    record_.eta = "--:--:--";
+                }
+                record_.downloaded_size = cur_bytes;
+                if (db_) {
+                    db_->update_progress(record_.id, cur_bytes, record_.total_size, record_.progress, record_.speed_bps, "downloading");
+                }
+                if (progress_callback_) {
+                    progress_callback_(record_, segments_);
+                }
+            }
+        }
+    }
+
+    if (is_eof) {
+        if (stream_fd_ >= 0) {
+            close(stream_fd_);
+            stream_fd_ = -1;
+        }
+        int64_t final_bytes = total_downloaded_.load();
+        {
+            std::lock_guard<std::mutex> rlock(record_mutex_);
+            record_.status = "completed";
+            record_.downloaded_size = final_bytes;
+            if (record_.total_size <= 0) record_.total_size = final_bytes;
+            record_.progress = 100.0;
+            record_.speed_bps = 0;
+            record_.eta = "00:00:00";
+        }
+        if (db_) {
+            db_->update_progress(record_.id, final_bytes, record_.total_size, 100.0, 0, "completed");
+        }
+        if (progress_callback_) {
+            progress_callback_(record_, segments_);
+        }
+        is_running_ = false;
+        std::cout << "[UDM Stream] Stream tunnel completed: " << record_.filename << " (" << final_bytes << " bytes)" << std::endl;
+    }
+    return true;
+}
+
 void DownloadTask::run() {
     try {
+        if (is_stream_tunnel_) {
+            {
+                std::lock_guard<std::mutex> lock(record_mutex_);
+                record_.status = "downloading";
+            }
+            is_running_ = true;
+            last_stream_speed_calc_ = std::chrono::steady_clock::now();
+            last_stream_bytes_ = total_downloaded_.load();
+            if (db_) db_->update_progress(record_.id, record_.downloaded_size, record_.total_size, record_.progress, 0, "downloading");
+            if (progress_callback_) progress_callback_(record_, segments_);
+
+            while (is_running_ && !is_paused_) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            }
+            std::lock_guard<std::mutex> slock(stream_mutex_);
+            if (stream_fd_ >= 0) {
+                close(stream_fd_);
+                stream_fd_ = -1;
+            }
+            return;
+        }
+
         record_.status = "downloading";
         turbobond::AppSettings settings;
         if (db_) settings = db_->get_settings();

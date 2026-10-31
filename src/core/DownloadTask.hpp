@@ -31,6 +31,9 @@ public:
     bool is_paused() const { return is_paused_; }
     bool is_probing() const { return is_probing_; }
     void set_probing(bool p) { is_probing_ = p; }
+    bool is_stream_tunnel() const { return is_stream_tunnel_; }
+    void set_stream_tunnel(bool val) { is_stream_tunnel_ = val; }
+    bool write_stream_chunk(const char* data, size_t size, int64_t offset, bool is_eof, int64_t total_size = -1);
     int get_last_http_code() const { return last_http_code_.load(); }
     int64_t get_downloaded_size() const { return total_downloaded_.load(); }
     int64_t get_total_size() const;
@@ -53,12 +56,18 @@ private:
     std::atomic<bool> is_running_{false};
     std::atomic<bool> is_paused_{false};
     std::atomic<bool> is_probing_{false};
+    std::atomic<bool> is_stream_tunnel_{false};
     std::atomic<bool> supports_ranges_{true};
     std::atomic<int64_t> total_downloaded_{0};
     std::atomic<pid_t> ytdlp_pid_{0};
     std::atomic<bool> segments_dirty_{false};
     std::atomic<int> fatal_auth_errors_{0};
     std::atomic<int> last_http_code_{0};
+
+    int stream_fd_{-1};
+    std::mutex stream_mutex_;
+    std::chrono::steady_clock::time_point last_stream_speed_calc_{};
+    int64_t last_stream_bytes_{0};
 
     std::vector<StreamSegment> segments_;
     mutable std::mutex segments_mutex_;

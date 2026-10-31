@@ -239,6 +239,36 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 
 // 2. Network-level Sniffer & Header Parser (IDM-style stream detection & Content-Disposition tracking)
 const capturedHeaderMap = new Map();
+const requestHeaderCache = new Map();
+
+// Universal Real-Time Request Header Capture (replicates exact browser network stack headers)
+if (chrome.webRequest && chrome.webRequest.onBeforeSendHeaders) {
+    chrome.webRequest.onBeforeSendHeaders.addListener(
+        (details) => {
+            if (!details.url || details.tabId < 0) return;
+            const headers = {};
+            for (const h of details.requestHeaders || []) {
+                if (h && h.name) {
+                    headers[h.name.toLowerCase()] = h.value || '';
+                }
+            }
+            const record = {
+                cookie: headers['cookie'] || '',
+                userAgent: headers['user-agent'] || navigator.userAgent,
+                referer: headers['referer'] || '',
+                origin: headers['origin'] || '',
+                secChUa: headers['sec-ch-ua'] || ''
+            };
+            requestHeaderCache.set(details.url, record);
+            const clean = details.url.split('?')[0].split('#')[0];
+            if (clean !== details.url) {
+                requestHeaderCache.set(clean, record);
+            }
+        },
+        { urls: ['<all_urls>'] },
+        ['requestHeaders', 'extraHeaders']
+    );
+}
 
 function parseContentDispositionFilename(headerVal) {
     if (!headerVal || typeof headerVal !== 'string') return '';
@@ -683,16 +713,6 @@ function shouldCaptureDownload(downloadItem, autoCapture, captureFileTypes) {
         return false;
     }
 
-    // 0b. Bypass Google Takeout ephemeral streams:
-    // Google Takeout bundles multi-file downloads into temporary tokenized archives
-    // that Google Scotty strictly locks to the browser process TLS channel.
-    const lowerUrl = url.toLowerCase();
-    if (lowerUrl.includes('takeout-download-drive') || 
-        (lowerUrl.includes('usercontent.google.com/download/') && lowerUrl.includes('j='))) {
-        console.log('[UDM] Bypassing Google Takeout temporary browser-bound stream:', url);
-        return false;
-    }
-
     // 1. Strictly ignore completed, interrupted, or errored items
     if (downloadItem.state && downloadItem.state !== 'in_progress') {
         return false;
@@ -762,14 +782,6 @@ if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
 
         const url = downloadItem.finalUrl || downloadItem.url || '';
         if (!url || url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('chrome-extension:') || url.startsWith('chrome:')) {
-            suggest();
-            return false;
-        }
-
-        const lowerUrl = url.toLowerCase();
-        if (lowerUrl.includes('takeout-download-drive') || 
-            (lowerUrl.includes('usercontent.google.com/download/') && lowerUrl.includes('j='))) {
-            console.log('[UDM] Fast-bypassing Google Takeout for native browser download:', url);
             suggest();
             return false;
         }
@@ -874,11 +886,20 @@ if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
                     } catch (_) {}
                 }
 
-                // Fetch comprehensive browser cookies across download domain, referrer, and parent domain
-                const cookies = await getComprehensiveCookies(url, effectiveReferrer);
+                // Check real-time verbatim request header cache (exact headers sent by browser network stack)
+                const cachedReq = requestHeaderCache.get(url) || requestHeaderCache.get(url.split('?')[0]);
+                let cookies = (cachedReq && cachedReq.cookie) ? cachedReq.cookie : '';
+                let userAgent = (cachedReq && cachedReq.userAgent) ? cachedReq.userAgent : navigator.userAgent;
+                let finalReferrer = (cachedReq && cachedReq.referer) ? cachedReq.referer : (effectiveReferrer || url.split('?')[0]);
+
+                if (!cookies) {
+                    cookies = await getComprehensiveCookies(url, effectiveReferrer);
+                }
+
+                const isTunnel = isEphemeralOrBrowserBound(url);
 
                 // Send download to UDM desktop application
-                const res = await sendDownloadToApp(url, origFn, sizeBytes, effectiveReferrer || url.split('?')[0], cookies, navigator.userAgent, effectiveReferrer);
+                const res = await sendDownloadToApp(url, origFn, sizeBytes, finalReferrer, cookies, userAgent, finalReferrer, isTunnel);
 
                 if (res && res.success && (res.data?.id || !res.error)) {
                     // Confirmed accepted by UDM! Safely cancel and erase the native Chrome download
@@ -888,6 +909,11 @@ if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
                             chrome.downloads.erase({ id: downloadItem.id }, () => {});
                         });
                     } catch (_) {}
+
+                    // If ephemeral session stream (e.g. Google Takeout / dynamic doc export), initiate in-browser stream pipe!
+                    if (isTunnel || res.data?.stream_tunnel) {
+                        pipeBrowserStreamToUdm(res.data.id, url, sizeBytes);
+                    }
                 } else {
                     // UDM desktop app is offline or refused: safely fallback to native Chrome download!
                     console.warn('[UDM] Fallback to native Chrome download (UDM transfer failed or offline):', res);
@@ -987,11 +1013,72 @@ chrome.downloads.onCreated.addListener(async (downloadItem) => {
     }
 });
 
+// Check if a URL uses single-use or browser-bound ephemeral session tokens (e.g. Google Takeout / Scotty zips)
+function isEphemeralOrBrowserBound(url) {
+    if (!url) return false;
+    const lower = url.toLowerCase();
+    if (lower.includes('takeout-download-drive') || 
+        (lower.includes('usercontent.google.com/download/') && lower.includes('j='))) {
+        return true;
+    }
+    if (lower.includes('docs.google.com') && lower.includes('/export?')) {
+        return true;
+    }
+    return false;
+}
+
+// In-Browser Stream Tunnel: Streams authenticated bytes directly to the local UDM bridge
+async function pipeBrowserStreamToUdm(downloadId, url, expectedSize) {
+    console.log('[UDM Tunnel] Initiating in-browser stream pipe for task:', downloadId, url);
+    try {
+        const response = await fetch(url, {
+            credentials: 'include',
+            mode: 'cors',
+            cache: 'no-cache'
+        });
+
+        if (!response.ok && response.status !== 206) {
+            console.error('[UDM Tunnel] Stream fetch returned status:', response.status);
+            await fetch(`${UDM_API}/stream-chunk?id=${encodeURIComponent(downloadId)}&eof=1&error=1`, {
+                method: 'POST'
+            }).catch(() => {});
+            return;
+        }
+
+        const reader = response.body.getReader();
+        let totalPiped = 0;
+        let totalSize = expectedSize || parseInt(response.headers.get('content-length') || '0', 10);
+
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) {
+                await fetch(`${UDM_API}/stream-chunk?id=${encodeURIComponent(downloadId)}&eof=1&total=${totalPiped}`, {
+                    method: 'POST'
+                }).catch(() => {});
+                console.log('[UDM Tunnel] Stream pipe successfully finished for task:', downloadId, 'Bytes:', totalPiped);
+                break;
+            }
+
+            totalPiped += value.length;
+            await fetch(`${UDM_API}/stream-chunk?id=${encodeURIComponent(downloadId)}&eof=0&total=${totalSize}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/octet-stream' },
+                body: value
+            });
+        }
+    } catch (err) {
+        console.error('[UDM Tunnel] Stream pipe error:', err);
+        await fetch(`${UDM_API}/stream-chunk?id=${encodeURIComponent(downloadId)}&eof=1&error=1`, {
+            method: 'POST'
+        }).catch(() => {});
+    }
+}
+
 // URL debounce cache with filename intelligence
 const recentSentUrls = new Map();
 
 // 5. Send direct download to UDM Desktop Application
-async function sendDownloadToApp(url, filename = '', sizeBytes = 0, pageUrl = '', cookies = '', userAgent = '', referer = '') {
+async function sendDownloadToApp(url, filename = '', sizeBytes = 0, pageUrl = '', cookies = '', userAgent = '', referer = '', streamTunnel = false) {
     if (!url) return { success: false, error: 'Empty URL' };
     try {
         if (filename) filename = decodeURIComponent(filename);
@@ -1034,7 +1121,8 @@ async function sendDownloadToApp(url, filename = '', sizeBytes = 0, pageUrl = ''
                 pageUrl: pageUrl || '',
                 cookies: cookies || '',
                 userAgent: userAgent || '',
-                referer: referer || ''
+                referer: referer || '',
+                stream_tunnel: streamTunnel
             })
         });
         const data = await res.json();

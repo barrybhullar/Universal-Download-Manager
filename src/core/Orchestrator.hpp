@@ -42,6 +42,7 @@ public:
     void download_later(const std::string& id, const std::string& filename = "", const std::string& dest_dir = "");
     void discard_download(const std::string& id);
     std::shared_ptr<DownloadTask> get_task(const std::string& id);
+    bool write_stream_chunk(const std::string& id, const char* data, size_t size, int64_t offset, bool is_eof, int64_t total_size = -1);
 
     void pause_download(const std::string& id);
     void resume_download(const std::string& id);

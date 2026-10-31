@@ -185,7 +185,7 @@ void ExtensionBridge::handle_client(int client_fd) {
             "HTTP/1.1 204 No Content\r\n"
             "Access-Control-Allow-Origin: *\r\n"
             "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-            "Access-Control-Allow-Headers: Content-Type\r\n"
+            "Access-Control-Allow-Headers: Content-Type, X-Stream-EOF, X-Total-Size, Authorization, *\r\n"
             "Access-Control-Allow-Private-Network: true\r\n"
             "Content-Length: 0\r\n\r\n";
         send(client_fd, cors_res.c_str(), cors_res.length(), 0);
@@ -304,6 +304,11 @@ void ExtensionBridge::handle_client(int client_fd) {
         int64_t size_bytes = extract_json_num(body, "sizeBytes");
         if (size_bytes <= 0) size_bytes = extract_json_num(body, "total_size");
 
+        bool stream_tunnel = (body.find("\"stream_tunnel\":true") != std::string::npos ||
+                              body.find("\"stream_tunnel\": true") != std::string::npos ||
+                              body.find("\"streamTunnel\":true") != std::string::npos ||
+                              body.find("\"streamTunnel\": true") != std::string::npos);
+
         std::string cookies = extract_json_val(body, "cookies");
         std::string user_agent = extract_json_val(body, "userAgent");
         std::string referer = extract_json_val(body, "referer");
@@ -317,17 +322,64 @@ void ExtensionBridge::handle_client(int client_fd) {
                 std::string new_id = orchestrator_->add_download(url, filename, "", size_bytes, cookies, user_agent, referer);
                 auto task = orchestrator_->get_task(new_id);
                 if (task) {
-                    if (task->get_last_http_code() == 0 && !task->is_running()) {
+                    if (stream_tunnel) {
+                        task->set_stream_tunnel(true);
+                    } else if (task->get_last_http_code() == 0 && !task->is_running()) {
                         task->set_probing(true);
                         task->probe_remote_file();
                         task->set_probing(false);
                     }
                 }
-                response_body = "{\"success\":true,\"id\":\"" + new_id + "\"}";
-        }
-    } else {
+                response_body = "{\"success\":true,\"id\":\"" + new_id + "\",\"stream_tunnel\":" + (stream_tunnel ? "true" : "false") + "}";
+            }
+        } else {
             status_line = "HTTP/1.1 400 Bad Request";
             response_body = "{\"error\":\"Missing URL or torrentId\"}";
+        }
+    } else if (path.rfind("/stream-chunk", 0) == 0 && method == "POST") {
+        size_t body_pos = request.find("\r\n\r\n");
+        const char* body_data = (body_pos != std::string::npos) ? (request.data() + body_pos + 4) : nullptr;
+        size_t body_len = (body_pos != std::string::npos) ? (request.size() - body_pos - 4) : 0;
+
+        std::string id, eof_str, total_str, error_str;
+        size_t q_pos = path.find('?');
+        if (q_pos != std::string::npos) {
+            std::string q = path.substr(q_pos + 1);
+            std::istringstream qss(q);
+            std::string pair;
+            while (std::getline(qss, pair, '&')) {
+                size_t eq = pair.find('=');
+                if (eq != std::string::npos) {
+                    std::string k = pair.substr(0, eq);
+                    std::string v = pair.substr(eq + 1);
+                    if (k == "id") id = v;
+                    else if (k == "eof") eof_str = v;
+                    else if (k == "total") total_str = v;
+                    else if (k == "error") error_str = v;
+                }
+            }
+        }
+        bool is_eof = (eof_str == "1" || eof_str == "true");
+        bool is_error = (error_str == "1" || error_str == "true");
+        int64_t total_size = total_str.empty() ? -1 : std::stoll(total_str);
+
+        if (is_error && !id.empty() && orchestrator_) {
+            auto task = orchestrator_->get_task(id);
+            if (task) {
+                task->cancel();
+            }
+            response_body = "{\"success\":false,\"error\":\"stream aborted\"}";
+        } else {
+            bool ok = false;
+            if (!id.empty() && orchestrator_) {
+                ok = orchestrator_->write_stream_chunk(id, body_data, body_len, -1, is_eof, total_size);
+            }
+            if (ok) {
+                response_body = "{\"success\":true}";
+            } else {
+                status_line = "HTTP/1.1 400 Bad Request";
+                response_body = "{\"error\":\"Failed to write stream chunk or unknown task\"}";
+            }
         }
     } else if (path == "/pause" && method == "POST") {
         size_t body_pos = request.find("\r\n\r\n");
