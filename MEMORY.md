@@ -1,25 +1,25 @@
 # System Memory & Active State
 
 ## Current Focus
-Phase 26 Completed (Universal Interception Engine & Stream Tunnel Architecture):
-1. Skill Created:
-   - Authored permanent Antigravity skill: `universal-download-interception/SKILL.md` specifying the 3-Tier Download Interception Protocol (Tier 1: Multi-Connection cURL bonding with verbatim browser headers; Tier 2: Authenticated In-Browser Stream Tunnel; Tier 3: Seamless browser fallback).
-2. Elimination of Whack-a-Mole Domain Hacks:
-   - Replaced fragile domain-specific cookie scraping with `chrome.webRequest.onBeforeSendHeaders` (`requestHeaders` + `extraHeaders`), mirroring verbatim `Cookie`, `User-Agent`, `Referer`, `Origin`, and `Sec-CH-UA` headers assembled by Chromium's native network stack.
-3. In-Browser Stream Tunnel for Ephemeral / Single-Use Streams:
-   - Handled single-use Scotty CDN tokens (e.g. Google Drive multi-file Takeout ZIP downloads `takeout-download-drive...`) that invalidate when requested by external cURL TCP sockets.
-   - Extension streams chunks directly using authenticated in-browser `fetch(url, { credentials: 'include' })` piped to UDM localhost bridge (`POST /stream-chunk`).
-4. Native C++ Core Implementation:
-   - Added `write_stream_chunk()` in `DownloadTask` and `Orchestrator` with thread-safe file writing, rolling speed calculation, ETA, and database updates.
-   - Added `POST /stream-chunk` endpoint in `ExtensionBridge` with CORS support for streaming headers.
-   - Enhanced `PopoutDownloader.mm` with animated connection bar gradient for stream tunnel mode.
-5. Packaging & Verification:
-   - Tested 5/5 test suites (`make test` exit 0).
-   - Rebuilt `build/UDM`, DMG package (`make dmg`), and installed to `/Applications` (`make install`).
-   - App running with healthy response from `http://127.0.0.1:41785/health`.
+Phase 27 Completed (Assembling 100% Stall Resolution & Stream Auto-Completion):
+1. Root Cause Analysis:
+   - For in-browser stream tunnel downloads (e.g. Google Drive multi-file Takeout ZIPs), 100% of the bytes were downloaded and written uncorrupted to disk.
+   - However, after all bytes were read, `extension/background.js` called `await reader.read()`. Because Google's Scotty CDN uses persistent HTTP/2 keep-alive, the server did not immediately terminate the stream or send TCP FIN.
+   - `reader.read()` blocked waiting for server disconnect, so `if (done)` was never reached and explicit `eof=1` was never sent.
+   - In `DownloadTask::write_stream_chunk`, completion only triggered if `is_eof` was explicitly true. Because `is_eof` never arrived, `record_.status` remained `"downloading"`.
+   - In `MainWindow.mm`, when `dl.status == "downloading"` and `dl.progress >= 99.8%` (here 100.0%), the UI formatted the text as `"Assembling... (100.0%)"`.
+2. Resolution:
+   - In `extension/background.js`: Added check in `pipeBrowserStreamToUdm` — if `totalSize > 0 && totalPiped >= totalSize`, cancel the reader (`reader.cancel()`), send `eof=1&total=${totalPiped}`, and break out immediately without hanging.
+   - In `DownloadTask::write_stream_chunk`: Added auto-completion trigger `if (is_eof || (record_.total_size > 0 && total_downloaded_.load() >= record_.total_size))`, flushing disk with `fsync()`, closing fd, and marking `status = "completed"`.
+   - In `Orchestrator.cpp`: Added auto-heal in `init()` and `get_all_downloads()` to resolve tasks whose disk size matches `total_size`.
+   - In `MainWindow.mm` and `PopoutDownloader.mm`: Ensured rows display `"Complete"` and play the completion chime when 100% of bytes are downloaded.
+3. Verification Cascade:
+   - `make test` executed and passed 5/5 test suites.
+   - Packaged DMG (`make dmg`), installed to `/Applications` (`make install`), and launched UDM.
+   - Verified in `udm.db`: All 4 previously stalled downloads (`CinePacks LUTS`, `71 SFX`, `71 SFX PACK`, `27 SFX`) were auto-healed and transitioned to `status = "completed"`.
 
 ## Current Milestones
-- [x] Phase 1-26 complete.
-- [x] Permanent Antigravity Skill `universal-download-interception` created.
+- [x] Phase 1-27 complete.
+- [x] Stream tunnel auto-completion & assembling stall fixed.
 - [x] Verification Cascade passed (5/5 test suites).
-- [x] DMG packaged, codesigned, installed to `/Applications`, and restarted.
+- [x] DMG packaged, codesigned, installed to `/Applications`, and running live.
