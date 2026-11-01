@@ -62,17 +62,18 @@ bool Orchestrator::init() {
     // Recover incomplete downloads from database
     auto saved = db_->get_all_downloads();
     for (const auto& dl : saved) {
-        if (dl.status == "downloading" || dl.status == "queued") {
-            db_->update_progress(dl.id, dl.downloaded_size, dl.total_size, dl.progress, 0, "paused");
-        }
         // Auto-heal: if all bytes were downloaded and file exists with exact size, mark completed!
-        if (dl.status != "completed" && dl.total_size > 0 && dl.downloaded_size >= dl.total_size) {
+        if (dl.total_size > 0 && dl.downloaded_size >= dl.total_size) {
             std::string path = dl.destination_dir + "/" + dl.filename;
             std::error_code ec;
             auto sz = std::filesystem::file_size(path, ec);
             if (!ec && sz >= static_cast<uintmax_t>(dl.total_size)) {
                 db_->update_progress(dl.id, dl.total_size, dl.total_size, 100.0, 0, "completed");
+                continue;
             }
+        }
+        if (dl.status == "downloading" || dl.status == "queued") {
+            db_->update_progress(dl.id, dl.downloaded_size, dl.total_size, dl.progress, 0, "paused");
         }
     }
 
@@ -761,6 +762,23 @@ std::vector<DownloadRecord> Orchestrator::get_all_downloads() {
             r.speed_bps = live.speed_bps;
             r.status = live.status;
             r.eta = live.eta;
+        }
+
+        // Live Auto-heal: If download reached 100% of expected bytes and file exists on disk, resolve to completed
+        if (r.status != "completed" && r.status != "paused" && r.status != "error" && r.total_size > 0 && r.downloaded_size >= r.total_size) {
+            std::string path = r.destination_dir + "/" + r.filename;
+            std::error_code ec;
+            auto sz = std::filesystem::file_size(path, ec);
+            if (!ec && sz >= static_cast<uintmax_t>(r.total_size)) {
+                r.status = "completed";
+                r.progress = 100.0;
+                r.speed_bps = 0;
+                r.eta = "00:00:00";
+                db_->update_progress(r.id, r.total_size, r.total_size, 100.0, 0, "completed");
+                if (it != tasks_.end()) {
+                    it->second->cancel();
+                }
+            }
         }
     }
     return list;

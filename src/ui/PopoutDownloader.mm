@@ -456,33 +456,26 @@
     self.window.title = [NSString stringWithFormat:@"%.0f%% %s", target->progress, target->filename.c_str()];
     _urlLabel.stringValue = [NSString stringWithUTF8String:target->source_url.c_str()];
 
-    if (target->status == "downloading") {
-        if (target->total_size > 0 && target->downloaded_size >= target->total_size) {
-            _statusLabel.stringValue = @"Assembling downloaded pieces...";
-            _statusLabel.textColor = [NSColor systemBlueColor];
-            _browserDownloadBtn.hidden = YES;
+    if (target->status == "completed" || (target->total_size > 0 && target->downloaded_size >= target->total_size && target->status != "paused" && target->status != "error")) {
+        _statusLabel.stringValue = @"Complete";
+        _statusLabel.textColor = [NSColor systemGreenColor];
+        _pauseBtn.enabled = NO;
+        _cancelBtn.title = @"Close";
+        _openFolderBtn.hidden = NO;
+        _browserDownloadBtn.hidden = YES;
+    } else if (target->status == "downloading") {
+        _statusLabel.stringValue = @"Receiving data...";
+        _statusLabel.textColor = [NSColor colorWithCalibratedRed:0.0 green:0.35 blue:0.85 alpha:1.0];
+        // If download hasn't received any data yet, allow 1-click fallback to browser
+        if (target->downloaded_size == 0) {
+            _browserDownloadBtn.hidden = NO;
         } else {
-            _statusLabel.stringValue = @"Receiving data...";
-            _statusLabel.textColor = [NSColor colorWithCalibratedRed:0.0 green:0.35 blue:0.85 alpha:1.0];
-            // If download hasn't received any data yet, allow 1-click fallback to browser
-            if (target->downloaded_size == 0) {
-                _browserDownloadBtn.hidden = NO;
-            } else {
-                _browserDownloadBtn.hidden = YES;
-            }
+            _browserDownloadBtn.hidden = YES;
         }
         _pauseBtn.title = @"Pause";
         _pauseBtn.enabled = YES;
         _cancelBtn.title = @"Cancel";
         _openFolderBtn.hidden = YES;
-    } else if (target->status == "completed") {
-        _statusLabel.stringValue = @"Complete";
-        _statusLabel.textColor = [NSColor systemGreenColor];
-        _pauseBtn.title = @"Open File";
-        _pauseBtn.enabled = YES;
-        _cancelBtn.title = @"Close";
-        _openFolderBtn.hidden = NO;
-        _browserDownloadBtn.hidden = YES;
     } else if (target->status == "error") {
         if (target->error_message.find("403") != std::string::npos || target->error_message.find("Cloudflare") != std::string::npos) {
             _statusLabel.stringValue = @"Cloudflare / Auth Required (HTTP 403)";

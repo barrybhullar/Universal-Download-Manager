@@ -669,8 +669,15 @@ bool DownloadTask::write_stream_chunk(const char* data, size_t size, int64_t off
         }
     }
 
-    if (is_eof) {
+    // Auto-complete if explicit EOF received OR if all expected bytes have arrived
+    bool reached_end = is_eof;
+    if (!reached_end && record_.total_size > 0 && total_downloaded_.load() >= record_.total_size) {
+        reached_end = true;
+    }
+
+    if (reached_end) {
         if (stream_fd_ >= 0) {
+            fsync(stream_fd_);
             close(stream_fd_);
             stream_fd_ = -1;
         }

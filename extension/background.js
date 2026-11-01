@@ -1065,6 +1065,16 @@ async function pipeBrowserStreamToUdm(downloadId, url, expectedSize) {
                 headers: { 'Content-Type': 'application/octet-stream' },
                 body: value
             });
+
+            // If we know the exact total size and have piped all bytes, complete immediately without waiting for server to drop keep-alive!
+            if (totalSize > 0 && totalPiped >= totalSize) {
+                try { await reader.cancel(); } catch (_) {}
+                await fetch(`${UDM_API}/stream-chunk?id=${encodeURIComponent(downloadId)}&eof=1&total=${totalPiped}`, {
+                    method: 'POST'
+                }).catch(() => {});
+                console.log('[UDM Tunnel] All bytes piped, stream completed immediately:', downloadId, 'Bytes:', totalPiped);
+                break;
+            }
         }
     } catch (err) {
         console.error('[UDM Tunnel] Stream pipe error:', err);

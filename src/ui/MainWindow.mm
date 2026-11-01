@@ -2469,7 +2469,7 @@
         IDMTableCellProgressBar* prog = [cell viewWithTag:300];
         if (prog) {
             prog.progress = dl.progress;
-            if (dl.status == "completed") {
+            if (dl.status == "completed" || (dl.total_size > 0 && dl.downloaded_size >= dl.total_size && dl.status != "paused" && dl.status != "error")) {
                 prog.statusText = @"Complete";
             } else if (dl.status == "paused") {
                 prog.statusText = [NSString stringWithFormat:@"Paused (%.1f%%)", dl.progress];
@@ -2489,7 +2489,11 @@
         cell.toolTip = statusTip;
     } else if ([identifier isEqualToString:@"eta"]) {
         NSTextField* tf = cell.textField;
-        tf.stringValue = [NSString stringWithUTF8String:dl.eta.c_str()];
+        if (dl.status == "completed" || (dl.total_size > 0 && dl.downloaded_size >= dl.total_size && dl.status != "paused" && dl.status != "error")) {
+            tf.stringValue = @"00:00:00";
+        } else {
+            tf.stringValue = [NSString stringWithUTF8String:dl.eta.c_str()];
+        }
         tf.font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
         tf.textColor = [NSColor labelColor];
         NSString* etaTip = [NSString stringWithFormat:@"Estimated Time Remaining: %s", dl.eta.c_str()];
@@ -2497,7 +2501,7 @@
         tf.toolTip = etaTip;
     } else if ([identifier isEqualToString:@"speed"]) {
         NSTextField* tf = cell.textField;
-        if (dl.status == "completed") {
+        if (dl.status == "completed" || (dl.total_size > 0 && dl.downloaded_size >= dl.total_size && dl.status != "paused" && dl.status != "error")) {
             tf.stringValue = @"--";
             tf.textColor = [NSColor secondaryLabelColor];
         } else if (dl.status == "downloading" && dl.eta.find("Finalizing") != std::string::npos) {
