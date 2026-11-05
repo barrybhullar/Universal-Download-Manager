@@ -1,25 +1,28 @@
 # System Memory & Active State
 
 ## Current Focus
-Phase 27 Completed (Assembling 100% Stall Resolution & Stream Auto-Completion):
+Phase 28 Completed (ToffeeShare / WebRTC StreamSaver Bypass & UI Thread Unfreeze):
 1. Root Cause Analysis:
-   - For in-browser stream tunnel downloads (e.g. Google Drive multi-file Takeout ZIPs), 100% of the bytes were downloaded and written uncorrupted to disk.
-   - However, after all bytes were read, `extension/background.js` called `await reader.read()`. Because Google's Scotty CDN uses persistent HTTP/2 keep-alive, the server did not immediately terminate the stream or send TCP FIN.
-   - `reader.read()` blocked waiting for server disconnect, so `if (done)` was never reached and explicit `eof=1` was never sent.
-   - In `DownloadTask::write_stream_chunk`, completion only triggered if `is_eof` was explicitly true. Because `is_eof` never arrived, `record_.status` remained `"downloading"`.
-   - In `MainWindow.mm`, when `dl.status == "downloading"` and `dl.progress >= 99.8%` (here 100.0%), the UI formatted the text as `"Assembling... (100.0%)"`.
+   - ToffeeShare (and similar peer-to-peer web services like Snapdrop, ShareDrop) does not host files on a remote HTTP server. Files are streamed directly browser-to-browser over WebRTC DataChannels using `StreamSaver.js` (a virtual loopback route via ServiceWorker: `https://web.toffeeshare.com/StreamSaver/...`).
+   - When UDM extension intercepted this URL, it cancelled Chrome's native download, which immediately severed the active WebRTC stream in the ToffeeShare web page.
+   - When external cURL requested the URL, ToffeeShare's web server returned its single-page application HTML document (`text/html`, 11,690 bytes) instead of the actual media file (`Mandir.wav`).
+   - Software Freeze Root Cause: In `DownloadTask::cancel()`, calling `monitor_thread_.join()` from the Cocoa UI main thread (e.g. from UI poll timers or user click) blocked the macOS event loop whenever worker threads were executing or joining cURL socket operations, triggering the beachball cursor / application freeze.
 2. Resolution:
-   - In `extension/background.js`: Added check in `pipeBrowserStreamToUdm` — if `totalSize > 0 && totalPiped >= totalSize`, cancel the reader (`reader.cancel()`), send `eof=1&total=${totalPiped}`, and break out immediately without hanging.
-   - In `DownloadTask::write_stream_chunk`: Added auto-completion trigger `if (is_eof || (record_.total_size > 0 && total_downloaded_.load() >= record_.total_size))`, flushing disk with `fsync()`, closing fd, and marking `status = "completed"`.
-   - In `Orchestrator.cpp`: Added auto-heal in `init()` and `get_all_downloads()` to resolve tasks whose disk size matches `total_size`.
-   - In `MainWindow.mm` and `PopoutDownloader.mm`: Ensured rows display `"Complete"` and play the completion chime when 100% of bytes are downloaded.
+   - In `extension/background.js`: Added `isBrowserVirtualStream(url)` helper to detect in-browser virtual routes (`/StreamSaver/`, `streamsaver`, `toffeeshare.com`, `snapdrop.net`, `sharedrop.io`, `wormhole.app`, `blob:`, `data:`, `filesystem:`). The extension now lets the browser download these natively without cancelling the WebRTC connection.
+   - In `extension/manifest.json`: Bumped version to `2.1.1`.
+   - In `DownloadTask::cancel()`: Transferred `monitor_thread_` joining to a detached asynchronous cleanup thread so UI threads never stall or block.
+   - In `DownloadTask.cpp`: Added `Content-Type` verification in `probe_header_cb` and `probe_remote_file()` so that if a binary file receives `text/html` without a Content-Disposition attachment, it is recognized as a web landing page and rejected cleanly.
+   - In `Orchestrator::get_all_downloads()`: Cleaned up `tasks_.erase(it)` on auto-heal so tasks are not re-cancelled on every 250ms UI poll cycle.
+   - Cleaned up corrupt 11KB HTML file from database and disk.
 3. Verification Cascade:
    - `make test` executed and passed 5/5 test suites.
    - Packaged DMG (`make dmg`), installed to `/Applications` (`make install`), and launched UDM.
-   - Verified in `udm.db`: All 4 previously stalled downloads (`CinePacks LUTS`, `71 SFX`, `71 SFX PACK`, `27 SFX`) were auto-healed and transitioned to `status = "completed"`.
+   - Verified `/health` endpoint responsive.
 
 ## Current Milestones
-- [x] Phase 1-27 complete.
-- [x] Stream tunnel auto-completion & assembling stall fixed.
+- [x] Phase 1-28 complete.
+- [x] ToffeeShare & WebRTC StreamSaver virtual stream bypass implemented.
+- [x] UI freeze eliminated with asynchronous thread detachment in `cancel()`.
+- [x] Content-Type validation added to prevent saving HTML error pages as binary files.
 - [x] Verification Cascade passed (5/5 test suites).
 - [x] DMG packaged, codesigned, installed to `/Applications`, and running live.
