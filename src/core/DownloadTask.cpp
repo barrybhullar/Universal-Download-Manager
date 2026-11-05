@@ -155,7 +155,11 @@ void DownloadTask::start(ProgressCallback callback) {
     is_paused_ = true;
     if (monitor_thread_.joinable()) {
         if (std::this_thread::get_id() != monitor_thread_.get_id()) {
-            monitor_thread_.join();
+            std::thread([th = std::move(monitor_thread_)]() mutable {
+                if (th.joinable()) {
+                    th.join();
+                }
+            }).detach();
         }
     }
 
@@ -200,7 +204,11 @@ void DownloadTask::cancel() {
     }
     if (monitor_thread_.joinable()) {
         if (std::this_thread::get_id() != monitor_thread_.get_id()) {
-            monitor_thread_.join();
+            std::thread([th = std::move(monitor_thread_)]() mutable {
+                if (th.joinable()) {
+                    th.join();
+                }
+            }).detach();
         }
     }
 }
@@ -225,6 +233,7 @@ struct ProbeHeaderData {
     bool supports_ranges{false};
     int http_code{200};
     std::string content_disposition_filename;
+    std::string content_type;
 };
 
 static size_t probe_header_cb(char* buffer, size_t size, size_t nitems, void* userdata) {
@@ -275,6 +284,18 @@ static size_t probe_header_cb(char* buffer, size_t size, size_t nitems, void* us
                 while (!raw_fn.empty() && (raw_fn.back() == ' ' || raw_fn.back() == '"' || raw_fn.back() == '\r' || raw_fn.back() == '\n')) raw_fn.pop_back();
                 data->content_disposition_filename = raw_fn;
             }
+        }
+    }
+
+    if (lower.find("content-type:") != std::string::npos) {
+        size_t colon = lower.find(':');
+        if (colon != std::string::npos) {
+            std::string ct = lower.substr(colon + 1);
+            while (!ct.empty() && std::isspace(static_cast<unsigned char>(ct.front()))) ct.erase(ct.begin());
+            size_t semi = ct.find(';');
+            if (semi != std::string::npos) ct = ct.substr(0, semi);
+            while (!ct.empty() && std::isspace(static_cast<unsigned char>(ct.back()))) ct.pop_back();
+            data->content_type = ct;
         }
     }
 
@@ -459,8 +480,8 @@ bool DownloadTask::probe_remote_file() {
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_UNRESTRICTED_AUTH, 1L);
     curl_easy_setopt(curl, CURLOPT_COOKIEFILE, "");
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 8L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 12L);
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, probe_header_cb);
     curl_easy_setopt(curl, CURLOPT_HEADERDATA, &probe);
 
@@ -545,6 +566,24 @@ bool DownloadTask::probe_remote_file() {
 
         if (!redirected_to_login && res == CURLE_OK && (response_code == 206 || response_code == 200)) {
             probe_ok = true;
+        }
+    }
+
+    // Content-Type validation: If target is a binary file (.wav, .zip, .mp4, etc.)
+    // but the server returned HTML (text/html) and no Content-Disposition, it is a web landing page!
+    if (probe_ok && !probe.content_type.empty() && probe.content_type.find("text/html") != std::string::npos && probe.content_disposition_filename.empty()) {
+        std::string ext = "";
+        size_t dot = record_.filename.rfind('.');
+        if (dot != std::string::npos) ext = record_.filename.substr(dot + 1);
+        for (auto& c : ext) c = std::tolower(c);
+        static const std::unordered_set<std::string> binary_exts = {
+            "wav", "mp3", "flac", "aac", "ogg", "zip", "rar", "7z", "tar", "gz", "dmg", "iso", "pkg", "exe", "bin", "apk", "mp4", "mkv", "avi", "mov"
+        };
+        if (binary_exts.count(ext) > 0) {
+            probe_ok = false;
+            std::lock_guard<std::mutex> lock(record_mutex_);
+            record_.error_message = "Server returned HTML webpage instead of binary file. Download natively in browser.";
+            last_http_code_ = 406;
         }
     }
 

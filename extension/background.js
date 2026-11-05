@@ -697,6 +697,24 @@ async function getComprehensiveCookies(downloadUrl, referrerUrl) {
     return result.replace(/;\s*$/, '');
 }
 
+// Check if URL is a browser-local virtual route (ServiceWorker, StreamSaver, WebRTC P2P DataChannels)
+function isBrowserVirtualStream(url) {
+    if (!url) return false;
+    const lower = url.toLowerCase();
+    if (lower.startsWith('blob:') || lower.startsWith('data:') || lower.startsWith('filesystem:')) {
+        return true;
+    }
+    // StreamSaver.js virtual streaming routes (used by ToffeeShare, Mega in-browser, WebTorrent, etc.)
+    if (lower.includes('/streamsaver/') || lower.includes('streamsaver') || lower.includes('/mitm.html')) {
+        return true;
+    }
+    // In-browser peer-to-peer WebRTC file transfer services
+    if (lower.includes('toffeeshare.com') || lower.includes('snapdrop.net') || lower.includes('sharedrop.io') || lower.includes('wormhole.app')) {
+        return true;
+    }
+    return false;
+}
+
 // Helper to determine if a downloadItem matches UDM capture criteria
 function shouldCaptureDownload(downloadItem, autoCapture, captureFileTypes) {
     if (!downloadItem) return false;
@@ -740,8 +758,8 @@ function shouldCaptureDownload(downloadItem, autoCapture, captureFileTypes) {
         }
     }
 
-    // 3. Ignore non-HTTP/HTTPS URLs (url already declared above at step 0)
-    if (!url || url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('chrome-extension:') || url.startsWith('chrome:') || url.startsWith('edge:')) {
+    // 3. Ignore non-HTTP/HTTPS URLs and browser-local virtual streams (StreamSaver, WebRTC, blob, data)
+    if (!url || isBrowserVirtualStream(url) || url.startsWith('chrome-extension:') || url.startsWith('chrome:') || url.startsWith('edge:')) {
         return false;
     }
 
@@ -781,7 +799,7 @@ if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
         }
 
         const url = downloadItem.finalUrl || downloadItem.url || '';
-        if (!url || url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('chrome-extension:') || url.startsWith('chrome:')) {
+        if (!url || isBrowserVirtualStream(url) || url.startsWith('chrome-extension:') || url.startsWith('chrome:')) {
             suggest();
             return false;
         }
@@ -963,6 +981,7 @@ chrome.downloads.onCreated.addListener(async (downloadItem) => {
         if (!isAppRunning || !shouldCaptureDownload(downloadItem, autoCapture, capture_file_types)) return;
 
         const url = downloadItem.finalUrl || downloadItem.url;
+        if (!url || isBrowserVirtualStream(url)) return;
         let origFn = downloadItem.filename || '';
         if (origFn.includes('/') || origFn.includes('\\')) {
             origFn = origFn.split(/[/\\]/).pop();

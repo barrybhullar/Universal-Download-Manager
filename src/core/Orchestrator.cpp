@@ -777,6 +777,7 @@ std::vector<DownloadRecord> Orchestrator::get_all_downloads() {
                 db_->update_progress(r.id, r.total_size, r.total_size, 100.0, 0, "completed");
                 if (it != tasks_.end()) {
                     it->second->cancel();
+                    tasks_.erase(it);
                 }
             }
         }
