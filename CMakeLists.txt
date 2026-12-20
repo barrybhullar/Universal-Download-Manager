@@ -34,6 +34,9 @@ target_link_libraries(udm_core PUBLIC
 
 if(WIN32)
     target_compile_definitions(udm_core PUBLIC
+        UNICODE
+        _UNICODE
+        _WIN32_WINNT=0x0A00
         _CRT_SECURE_NO_WARNINGS
         NOMINMAX
         WIN32_LEAN_AND_MEAN
