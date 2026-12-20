@@ -289,7 +289,7 @@ void show_add_url_dialog(HWND parent) {
                         std::string url = wide_to_utf8(wurl);
                         if (!url.empty() && g_orchestrator) {
                             if (url.rfind("magnet:", 0) == 0) {
-                                g_orchestrator->add_torrent(url, "");
+                                g_orchestrator->add_magnet(url, "");
                             } else {
                                 std::string dl_id = g_orchestrator->add_download(url, "", "", 0);
                                 g_orchestrator->commit_download(dl_id, "", "");
@@ -440,7 +440,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             } else if (id == IDC_BTN_AUTOSTART && g_orchestrator) {
                 auto s = g_orchestrator->get_settings();
                 s.auto_start_downloads = !s.auto_start_downloads;
-                g_orchestrator->update_settings(s);
+                g_orchestrator->save_settings(s);
                 update_autostart_button_label();
             } else if (id == IDC_BTN_UPDATE) {
                 std::thread([hwnd]() {
@@ -451,7 +451,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     } else if (info.update_available) {
                         msg_w = L"Update v" + utf8_to_wide(info.latest_version) + L" is available on GitHub Releases.";
                     } else {
-                        msg_w = L"You are running the latest version (" + utf8_to_wide(turbobond::Updater::current_version()) + L").";
+                        msg_w = L"You are running the latest version (" + utf8_to_wide(turbobond::Updater::kCurrentVersion) + L").";
                     }
                     MessageBoxW(hwnd, msg_w.c_str(), L"UDM Software Update", MB_OK | MB_ICONINFORMATION);
                 }).detach();
