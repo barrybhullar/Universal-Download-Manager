@@ -1,12 +1,88 @@
 #import "MainWindow.h"
 #import "PopoutDownloader.h"
 #import "PreferencesWindow.h"
+#import <QuartzCore/QuartzCore.h>
 #include <vector>
 #include <fstream>
 #include <string>
 #include <unordered_set>
 #include <iostream>
 #include <curl/curl.h>
+#include <thread>
+#include "../core/Updater.hpp"
+
+// Tactile animated toolbar button with smooth hover highlight & spring press-down
+@interface UDMToolbarButton : NSButton
+@property (nonatomic, weak) NSView* hostContainer;
+@end
+
+@implementation UDMToolbarButton
+
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for (NSTrackingArea* ta in [self.trackingAreas copy]) {
+        [self removeTrackingArea:ta];
+    }
+    NSTrackingArea* ta = [[NSTrackingArea alloc]
+        initWithRect:self.bounds
+             options:(NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways)
+               owner:self
+            userInfo:nil];
+    [self addTrackingArea:ta];
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+    (void)event;
+    NSView* target = _hostContainer ?: self;
+    target.wantsLayer = YES;
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+        ctx.duration = 0.14;
+        target.layer.backgroundColor = [[NSColor colorWithWhite:0.55 alpha:0.16] CGColor];
+    }];
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    NSView* target = _hostContainer ?: self;
+    target.wantsLayer = YES;
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+        ctx.duration = 0.18;
+        target.layer.backgroundColor = [[NSColor clearColor] CGColor];
+    }];
+}
+
+- (void)animateScale:(CGFloat)scale duration:(CFTimeInterval)dur {
+    NSView* target = _hostContainer ?: self;
+    target.wantsLayer = YES;
+    CALayer* layer = target.layer;
+    CGFloat cx = NSWidth(target.bounds) * 0.5;
+    CGFloat cy = NSHeight(target.bounds) * 0.5;
+    CATransform3D t = CATransform3DIdentity;
+    t = CATransform3DTranslate(t, cx, cy, 0);
+    t = CATransform3DScale(t, scale, scale, 1.0);
+    t = CATransform3DTranslate(t, -cx, -cy, 0);
+
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+        ctx.duration = dur;
+        ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        layer.transform = t;
+    }];
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    NSView* target = _hostContainer ?: self;
+    target.wantsLayer = YES;
+    target.layer.backgroundColor = [[NSColor colorWithWhite:0.55 alpha:0.28] CGColor];
+    [self animateScale:0.90 duration:0.08];
+    [super mouseDown:event];
+    [self animateScale:1.0 duration:0.18];
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+        ctx.duration = 0.18;
+        target.layer.backgroundColor = [[NSColor clearColor] CGColor];
+    }];
+}
+
+@end
 
 // Custom IDM Mini Progress Bar for Table Cell
 @interface IDMTableCellProgressBar : NSControl
@@ -240,6 +316,7 @@
 
     NSStatusItem* _statusItem;
     NSMenuItem* _statusMenuInfoItem;
+    NSImageView* _updateImgView;
 
     PopoutDownloader* _activePopout;
     NSMutableDictionary<NSString*, PopoutDownloader*>* _popoutWindows;
@@ -292,7 +369,7 @@
                                                    styleMask:style
                                                      backing:NSBackingStoreBuffered
                                                        defer:NO];
-    window.title = @"Universal Download Manager (UDM)";
+    window.title = [NSString stringWithFormat:@"Universal Download Manager (UDM) — v%s", turbobond::Updater::kCurrentVersion];
     window.minSize = NSMakeSize(1020, 560);
     window.releasedWhenClosed = NO;
     window.delegate = self;
@@ -358,33 +435,82 @@
 - (BOOL)windowShouldClose:(NSWindow *)sender {
     if (sender == self.window) {
         [self.window orderOut:nil];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         return NO;
     }
     return YES;
 }
 
+- (void)hideMainWindow {
+    [self.window orderOut:nil];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+}
+
 - (void)showMainWindow {
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     [NSApp unhide:nil];
     [self.window makeKeyAndOrderFront:nil];
     [self.window orderFrontRegardless];
     [NSApp activateIgnoringOtherApps:YES];
 }
 
+static NSImage* createUDMMenuBarIcon() {
+    NSSize size = NSMakeSize(18, 18);
+    NSImage* img = [NSImage imageWithSize:size flipped:NO drawingHandler:^BOOL(NSRect dstRect) {
+        (void)dstRect;
+        [[NSColor blackColor] setStroke];
+        [[NSColor blackColor] setFill];
+
+        // Outer "U" cradle
+        NSBezierPath* uPath = [NSBezierPath bezierPath];
+        [uPath setLineWidth:2.0];
+        [uPath setLineCapStyle:NSLineCapStyleRound];
+        [uPath setLineJoinStyle:NSLineJoinStyleRound];
+        [uPath moveToPoint:NSMakePoint(3.0, 14.5)];
+        [uPath lineToPoint:NSMakePoint(3.0, 6.5)];
+        [uPath appendBezierPathWithArcWithCenter:NSMakePoint(9.0, 6.5)
+                                          radius:6.0
+                                      startAngle:180.0
+                                        endAngle:360.0
+                                       clockwise:NO];
+        [uPath lineToPoint:NSMakePoint(15.0, 14.5)];
+        [uPath stroke];
+
+        // Download arrow centered inside/under the "U"
+        NSBezierPath* shaft = [NSBezierPath bezierPath];
+        [shaft setLineWidth:2.0];
+        [shaft setLineCapStyle:NSLineCapStyleRound];
+        [shaft moveToPoint:NSMakePoint(9.0, 15.0)];
+        [shaft lineToPoint:NSMakePoint(9.0, 7.5)];
+        [shaft stroke];
+
+        NSBezierPath* head = [NSBezierPath bezierPath];
+        [head setLineWidth:2.0];
+        [head setLineCapStyle:NSLineCapStyleRound];
+        [head setLineJoinStyle:NSLineJoinStyleRound];
+        [head moveToPoint:NSMakePoint(6.2, 10.0)];
+        [head lineToPoint:NSMakePoint(9.0, 6.8)];
+        [head lineToPoint:NSMakePoint(11.8, 10.0)];
+        [head stroke];
+
+        return YES;
+    }];
+    [img setTemplate:YES];
+    return img;
+}
+
 - (void)setupStatusBarItem {
     _statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
     
-    NSImage* icon = [NSImage imageWithSystemSymbolName:@"arrow.down.circle" accessibilityDescription:@"Universal Download Manager"];
-    if (!icon) {
-        icon = [NSImage imageWithSystemSymbolName:@"arrow.down" accessibilityDescription:@"Universal Download Manager"];
-    }
-    [icon setTemplate:YES];
+    NSImage* icon = createUDMMenuBarIcon();
     _statusItem.button.image = icon;
-    _statusItem.button.imagePosition = NSImageLeft;
-    _statusItem.button.toolTip = @"Universal Download Manager (UDM)";
+    _statusItem.button.imagePosition = NSImageOnly;
+    _statusItem.button.title = @"";
+    _statusItem.button.toolTip = [NSString stringWithFormat:@"Universal Download Manager (UDM) v%s", turbobond::Updater::kCurrentVersion];
 
     NSMenu* menu = [[NSMenu alloc] initWithTitle:@"UDM"];
 
-    NSMenuItem* header = [[NSMenuItem alloc] initWithTitle:@"Universal Download Manager" action:nil keyEquivalent:@""];
+    NSMenuItem* header = [[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"Universal Download Manager (v%s)", turbobond::Updater::kCurrentVersion] action:nil keyEquivalent:@""];
     [header setEnabled:NO];
     [menu addItem:header];
 
@@ -397,6 +523,10 @@
     NSMenuItem* showItem = [[NSMenuItem alloc] initWithTitle:@"Show Main Window" action:@selector(showMainWindow) keyEquivalent:@""];
     [showItem setTarget:self];
     [menu addItem:showItem];
+
+    NSMenuItem* hideItem = [[NSMenuItem alloc] initWithTitle:@"Hide Main Window (Run in Background)" action:@selector(hideMainWindow) keyEquivalent:@""];
+    [hideItem setTarget:self];
+    [menu addItem:hideItem];
 
     [menu addItem:[NSMenuItem separatorItem]];
 
@@ -434,6 +564,14 @@
     [prefItem setTarget:self];
     [menu addItem:prefItem];
 
+    NSMenuItem* extItem = [[NSMenuItem alloc] initWithTitle:@"Download Browser Extension..." action:@selector(onDownloadExtensionClicked) keyEquivalent:@""];
+    [extItem setTarget:self];
+    [menu addItem:extItem];
+
+    NSMenuItem* updateItem = [[NSMenuItem alloc] initWithTitle:@"Check for Updates..." action:@selector(onCheckForUpdatesClicked) keyEquivalent:@""];
+    [updateItem setTarget:self];
+    [menu addItem:updateItem];
+
     [menu addItem:[NSMenuItem separatorItem]];
 
     NSMenuItem* quitItem = [[NSMenuItem alloc] initWithTitle:@"Quit Universal Download Manager" action:@selector(onQuitAppClicked) keyEquivalent:@"q"];
@@ -441,25 +579,294 @@
     [menu addItem:quitItem];
 
     _statusItem.menu = menu;
+
+    // Silent background update check 5s after startup (UDM + yt-dlp/ffmpeg)
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self checkForUpdatesSilent:YES];
+        std::thread([]() {
+            std::string summary;
+            turbobond::Updater::update_streaming_tools(false, summary);
+        }).detach();
+    });
+}
+
+- (void)onDownloadExtensionClicked {
+    NSString* homeDir = NSHomeDirectory();
+    NSString* extractDir = [homeDir stringByAppendingPathComponent:@"Downloads/UDM Downloads/Extension"];
+
+    NSAlert* confirm = [[NSAlert alloc] init];
+    confirm.messageText = @"Download Browser Extension";
+    confirm.informativeText = [NSString stringWithFormat:
+        @"UDM will download the latest browser extension (Chrome, Brave, Edge, Firefox) and extract it to:\n\n%@",
+        extractDir];
+    [confirm addButtonWithTitle:@"Download"];
+    [confirm addButtonWithTitle:@"Cancel"];
+    [NSApp activateIgnoringOtherApps:YES];
+    if ([confirm runModal] != NSAlertFirstButtonReturn) {
+        return;
+    }
+
+    std::thread([extractDir]() {
+        [[NSFileManager defaultManager] createDirectoryAtPath:extractDir
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:nil];
+        NSString* zipPath = [extractDir stringByAppendingPathComponent:@"udm-extension.zip"];
+
+        const char* extUrl = "https://github.com/barrybhullar/Universal-Download-Manager/releases/latest/download/udm-extension.zip";
+        std::ofstream ofs([zipPath UTF8String], std::ios::binary | std::ios::trunc);
+        bool ok = false;
+        std::string errMsg = "Failed to open destination file.";
+
+        if (ofs.is_open()) {
+            CURL* curl = curl_easy_init();
+            if (curl) {
+                auto writeCb = +[](void* ptr, size_t size, size_t nmemb, void* userdata) -> size_t {
+                    auto* fp = static_cast<std::ofstream*>(userdata);
+                    size_t bytes = size * nmemb;
+                    fp->write(static_cast<const char*>(ptr), static_cast<std::streamsize>(bytes));
+                    return fp->good() ? bytes : 0;
+                };
+                curl_easy_setopt(curl, CURLOPT_URL, extUrl);
+                curl_easy_setopt(curl, CURLOPT_USERAGENT, "UDM-Updater/2.2.1");
+                curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+                curl_easy_setopt(curl, CURLOPT_TIMEOUT, 60L);
+                curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
+                curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ofs);
+                CURLcode res = curl_easy_perform(curl);
+                long httpCode = 0;
+                curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
+                if (res == CURLE_OK && httpCode >= 200 && httpCode < 300) {
+                    ok = true;
+                } else {
+                    errMsg = (res != CURLE_OK) ? curl_easy_strerror(res) : ("HTTP status " + std::to_string(httpCode));
+                }
+                curl_easy_cleanup(curl);
+            }
+            ofs.close();
+        }
+
+        if (ok) {
+            NSTask* unzipTask = [[NSTask alloc] init];
+            unzipTask.launchPath = @"/usr/bin/unzip";
+            unzipTask.arguments = @[@"-oq", zipPath, @"-d", extractDir];
+            @try {
+                [unzipTask launch];
+                [unzipTask waitUntilExit];
+            } @catch (...) {}
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [NSApp activateIgnoringOtherApps:YES];
+            if (!ok) {
+                NSAlert* fail = [[NSAlert alloc] init];
+                fail.messageText = @"Extension Download Failed";
+                fail.informativeText = [NSString stringWithUTF8String:errMsg.c_str()];
+                [fail runModal];
+                return;
+            }
+            NSURL* dirUrl = [NSURL fileURLWithPath:extractDir];
+            [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[dirUrl]];
+
+            NSAlert* done = [[NSAlert alloc] init];
+            done.messageText = @"Browser Extension Ready";
+            done.informativeText = [NSString stringWithFormat:
+                @"Saved to:\n%@\n\n"
+                @"• Chrome / Brave / Edge: Open extensions page, enable Developer mode, click Load unpacked, and select Extension.\n"
+                @"• Firefox: Open about:debugging#/runtime/this-firefox → Load Temporary Add-on → select manifest.json.",
+                extractDir];
+            [done runModal];
+        });
+    }).detach();
+}
+
+static NSImage* makeMenuIcon(NSString* symbolName, NSColor* tint) {
+    if (@available(macOS 11.0, *)) {
+        NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:14 weight:NSFontWeightMedium];
+        NSImage* sym = [[NSImage imageWithSystemSymbolName:symbolName accessibilityDescription:nil] imageWithSymbolConfiguration:cfg];
+        if (!sym) return nil;
+        NSImage* rendered = [NSImage imageWithSize:NSMakeSize(16, 16) flipped:NO drawingHandler:^BOOL(NSRect dstRect) {
+            [sym drawInRect:dstRect fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+            if (tint) {
+                [tint set];
+                NSRectFillUsingOperation(dstRect, NSCompositingOperationSourceAtop);
+            }
+            return YES;
+        }];
+        [rendered setTemplate:(tint == nil)];
+        return rendered;
+    }
+    return nil;
+}
+
+- (void)onStopMenuClicked:(id)sender {
+    NSMenu* menu = [[NSMenu alloc] initWithTitle:@"Stop"];
+    NSMenuItem* stopSel = [[NSMenuItem alloc] initWithTitle:@"Stop Selected" action:@selector(onPauseSelectedClicked) keyEquivalent:@""];
+    [stopSel setTarget:self];
+    stopSel.image = makeMenuIcon(@"stop.circle.fill", [NSColor colorWithRed:0.95 green:0.35 blue:0.10 alpha:1.0]);
+    [menu addItem:stopSel];
+
+    NSMenuItem* stopAll = [[NSMenuItem alloc] initWithTitle:@"Stop All Downloads" action:@selector(onPauseAllClicked) keyEquivalent:@""];
+    [stopAll setTarget:self];
+    stopAll.image = makeMenuIcon(@"hand.raised.fill", [NSColor colorWithRed:0.88 green:0.18 blue:0.18 alpha:1.0]);
+    [menu addItem:stopAll];
+
+    NSView* view = [sender isKindOfClass:[NSView class]] ? (NSView*)sender : self.window.contentView;
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -4) inView:view];
+}
+
+- (void)onDeleteMenuClicked:(id)sender {
+    NSMenu* menu = [[NSMenu alloc] initWithTitle:@"Delete"];
+    NSMenuItem* delSel = [[NSMenuItem alloc] initWithTitle:@"Delete Selected" action:@selector(onDeleteClicked) keyEquivalent:@""];
+    [delSel setTarget:self];
+    delSel.image = makeMenuIcon(@"trash.fill", [NSColor colorWithRed:0.45 green:0.55 blue:0.65 alpha:1.0]);
+    [menu addItem:delSel];
+
+    NSMenuItem* delComp = [[NSMenuItem alloc] initWithTitle:@"Delete All Completed" action:@selector(onDeleteCompletedClicked) keyEquivalent:@""];
+    [delComp setTarget:self];
+    delComp.image = makeMenuIcon(@"xmark.bin.fill", [NSColor colorWithRed:0.88 green:0.22 blue:0.42 alpha:1.0]);
+    [menu addItem:delComp];
+
+    NSView* view = [sender isKindOfClass:[NSView class]] ? (NSView*)sender : self.window.contentView;
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -4) inView:view];
+}
+
+- (void)onQueueMenuClicked:(id)sender {
+    NSMenu* menu = [[NSMenu alloc] initWithTitle:@"Queue"];
+    NSMenuItem* startQ = [[NSMenuItem alloc] initWithTitle:@"Start Queue" action:@selector(onStartQueueClicked) keyEquivalent:@""];
+    [startQ setTarget:self];
+    startQ.image = makeMenuIcon(@"play.circle.fill", [NSColor colorWithRed:0.12 green:0.56 blue:0.88 alpha:1.0]);
+    [menu addItem:startQ];
+
+    NSMenuItem* stopQ = [[NSMenuItem alloc] initWithTitle:@"Stop Queue" action:@selector(onStopQueueClicked) keyEquivalent:@""];
+    [stopQ setTarget:self];
+    stopQ.image = makeMenuIcon(@"stop.circle.fill", [NSColor colorWithRed:0.85 green:0.15 blue:0.38 alpha:1.0]);
+    [menu addItem:stopQ];
+
+    NSView* view = [sender isKindOfClass:[NSView class]] ? (NSView*)sender : self.window.contentView;
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -4) inView:view];
+}
+
+- (void)onCheckForUpdatesClicked {
+    [self checkForUpdatesSilent:NO];
+}
+
+- (void)startUpdateSpin {
+    if (!_updateImgView) return;
+    _updateImgView.wantsLayer = YES;
+    CALayer* layer = _updateImgView.layer;
+    if ([layer animationForKey:@"udmSpin"]) return;
+    NSRect f = _updateImgView.frame;
+    layer.anchorPoint = CGPointMake(0.5, 0.5);
+    layer.position = CGPointMake(NSMidX(f), NSMidY(f));
+    CABasicAnimation* spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+    spin.fromValue = @0;
+    spin.toValue = @(-2.0 * M_PI);
+    spin.duration = 1.0;
+    spin.repeatCount = HUGE_VALF;
+    [layer addAnimation:spin forKey:@"udmSpin"];
+}
+
+- (void)stopUpdateSpin {
+    if (!_updateImgView) return;
+    [_updateImgView.layer removeAnimationForKey:@"udmSpin"];
+}
+
+- (void)checkForUpdatesSilent:(BOOL)silent {
+    if (!silent) {
+        [self startUpdateSpin];
+        std::thread([]() {
+            std::string toolsSummary;
+            turbobond::Updater::update_streaming_tools(true, toolsSummary);
+        }).detach();
+    }
+    std::thread([self, silent]() {
+        turbobond::UpdateInfo info = turbobond::Updater::check_for_updates();
+        std::string extUpdateMsg;
+        if (info.check_succeeded) {
+            turbobond::Updater::update_browser_extension(info, extUpdateMsg);
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!silent) {
+                [self stopUpdateSpin];
+            }
+            if (!info.check_succeeded) {
+                if (!silent) {
+                    NSAlert* errAlert = [[NSAlert alloc] init];
+                    errAlert.messageText = @"Update Check Failed";
+                    errAlert.informativeText = [NSString stringWithUTF8String:info.error_message.c_str()];
+                    [errAlert runModal];
+                }
+                return;
+            }
+            if (!info.update_available) {
+                if (!silent) {
+                    NSAlert* upToDate = [[NSAlert alloc] init];
+                    upToDate.messageText = @"You're Up to Date";
+                    NSString* extra = extUpdateMsg.empty()
+                        ? @"yt-dlp & ffmpeg are also being updated in the background."
+                        : [NSString stringWithFormat:@"%s\nyt-dlp & ffmpeg are also being updated in the background.", extUpdateMsg.c_str()];
+                    upToDate.informativeText = [NSString stringWithFormat:@"Universal Download Manager v%s is the latest version.\n\n%@",
+                                                turbobond::Updater::kCurrentVersion, extra];
+                    [upToDate runModal];
+                }
+                return;
+            }
+
+            NSAlert* alert = [[NSAlert alloc] init];
+            alert.messageText = [NSString stringWithFormat:@"Update Available: v%s", info.latest_version.c_str()];
+            alert.informativeText = [NSString stringWithFormat:@"A new version of Universal Download Manager (v%s) is ready to install. You are currently running v%s.",
+                                     info.latest_version.c_str(), turbobond::Updater::kCurrentVersion];
+            [alert addButtonWithTitle:@"Install Update Now"];
+            [alert addButtonWithTitle:@"Later"];
+            [NSApp activateIgnoringOtherApps:YES];
+            if ([alert runModal] == NSAlertFirstButtonReturn) {
+                std::thread([info]() {
+                    std::string tmpDmg = "/tmp/UDM_Update_" + info.latest_version + ".dmg";
+                    std::string err;
+                    bool ok = turbobond::Updater::download_and_verify_dmg(info, tmpDmg, err);
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (!ok) {
+                            NSAlert* fail = [[NSAlert alloc] init];
+                            fail.messageText = @"Update Download Failed";
+                            fail.informativeText = [NSString stringWithUTF8String:err.c_str()];
+                            [fail runModal];
+                            return;
+                        }
+                        turbobond::Updater::apply_macos_dmg_update(tmpDmg);
+                        [NSApp terminate:nil];
+                    });
+                }).detach();
+            }
+        });
+    }).detach();
 }
 
 - (void)updateStatusItemWithSpeed:(double)mbPerSec activeCount:(int)activeCount {
     if (!_statusItem) return;
-    
+
+    NSCellImagePosition desiredPos = NSImageOnly;
+    NSString* desiredTitle = @"";
+    NSString* desiredMenuTitle = @"Status: Idle (No active downloads)";
+
     if (activeCount > 0 && mbPerSec > 0.05) {
-        _statusItem.button.title = [NSString stringWithFormat:@" %.1f MB/s", mbPerSec];
+        desiredPos = NSImageLeft;
+        desiredTitle = [NSString stringWithFormat:@" %.1f MB/s", mbPerSec];
+        desiredMenuTitle = [NSString stringWithFormat:@"Status: %d downloading (%.2f MB/s)", activeCount, mbPerSec];
     } else if (activeCount > 0) {
-        _statusItem.button.title = [NSString stringWithFormat:@" (%d)", activeCount];
-    } else {
-        _statusItem.button.title = @"";
+        desiredPos = NSImageLeft;
+        desiredTitle = [NSString stringWithFormat:@" (%d)", activeCount];
+        desiredMenuTitle = [NSString stringWithFormat:@"Status: %d downloading (%.2f MB/s)", activeCount, mbPerSec];
     }
 
-    if (_statusMenuInfoItem) {
-        if (activeCount > 0) {
-            _statusMenuInfoItem.title = [NSString stringWithFormat:@"Status: %d downloading (%.2f MB/s)", activeCount, mbPerSec];
-        } else {
-            _statusMenuInfoItem.title = @"Status: Idle (No active downloads)";
-        }
+    if (_statusItem.button.imagePosition != desiredPos) {
+        _statusItem.button.imagePosition = desiredPos;
+    }
+    if (![_statusItem.button.title isEqualToString:desiredTitle]) {
+        _statusItem.button.title = desiredTitle;
+    }
+    if (_statusMenuInfoItem && ![_statusMenuInfoItem.title isEqualToString:desiredMenuTitle]) {
+        _statusMenuInfoItem.title = desiredMenuTitle;
     }
 }
 
@@ -678,14 +1085,14 @@
                               window.contentView.bounds.size.width,
                               headerH);
 
-    // FIX: Use NSView container + transparent NSButton (full-size clickable overlay)
+    // FIX: Use NSView container + UDMToolbarButton (full-size clickable overlay with spring press + hover)
     // NSImageView and NSTextField are placed as siblings to the button so they render
-    auto addSquareBtn = ^(NSString* label, NSString* fullTitle, NSString* symbolName, NSColor* iconColor, SEL action) {
+    auto addSquareBtn = ^NSButton*(NSString* label, NSString* fullTitle, NSString* symbolName, NSColor* iconColor, SEL action, NSImageView* __strong * outImgView) {
 
         // 1. Outer container NSView
         NSView* container = [[NSView alloc] initWithFrame:NSMakeRect(curX, 4, btnW, btnH)];
         container.wantsLayer = YES;
-        container.layer.cornerRadius = 5;
+        container.layer.cornerRadius = 6;
         container.layer.backgroundColor = [[NSColor clearColor] CGColor];
         container.toolTip = fullTitle;
 
@@ -705,6 +1112,9 @@
             imgView.contentTintColor = iconColor;   // always tint
         }
         [container addSubview:imgView];
+        if (outImgView) {
+            *outImgView = imgView;
+        }
 
         // 3. Label — bottom strip
         NSTextField* lbl = [[NSTextField alloc] initWithFrame:NSMakeRect(1, 3, btnW - 2, 15)];
@@ -719,8 +1129,9 @@
         lbl.toolTip        = fullTitle;
         [container addSubview:lbl];
 
-        // 4. Transparent full-size NSButton on top to handle clicks + hover
-        NSButton* btn = [[NSButton alloc] initWithFrame:NSMakeRect(0, 0, btnW, btnH)];
+        // 4. Transparent full-size UDMToolbarButton on top to handle clicks, hover & press animation
+        UDMToolbarButton* btn = [[UDMToolbarButton alloc] initWithFrame:NSMakeRect(0, 0, btnW, btnH)];
+        btn.hostContainer = container;
         btn.title      = @"";
         btn.bordered   = NO;
         btn.bezelStyle = NSBezelStyleShadowlessSquare;
@@ -730,14 +1141,6 @@
         btn.layer.backgroundColor = [[NSColor clearColor] CGColor];
         btn.toolTip    = fullTitle;
         [container addSubview:btn];
-
-        // Hover: lighten background on mouseEntered
-        NSTrackingArea* ta = [[NSTrackingArea alloc]
-            initWithRect:NSMakeRect(0, 0, btnW, btnH)
-                 options:(NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways)
-                   owner:container
-                userInfo:@{@"btn": btn}];
-        [container addTrackingArea:ta];
 
         [header addSubview:container];
         curX += btnW + 2;
@@ -752,18 +1155,18 @@
         curX += 8;
     };
 
-    addSquareBtn(@"Add URL",     @"Add URL — Download new file, torrent, or video stream", @"plus.circle.fill",       [NSColor colorWithRed:0.18 green:0.75 blue:0.45 alpha:1.0], @selector(onAddDownloadClicked));
-    addSquareBtn(@"Torrent",     @"Open Torrent — Select and download a .torrent file from disk", @"arrow.down.doc.fill", [NSColor colorWithRed:0.58 green:0.35 blue:0.95 alpha:1.0], @selector(onOpenTorrentClicked));
-    addSquareBtn(@"Resume",      @"Resume — Resume selected paused download", @"play.circle.fill",        [NSColor colorWithRed:0.10 green:0.65 blue:0.30 alpha:1.0], @selector(onResumeSelectedClicked));
-    addSquareBtn(@"Stop",        @"Stop — Pause selected active download", @"stop.circle.fill",        [NSColor colorWithRed:0.95 green:0.35 blue:0.10 alpha:1.0], @selector(onPauseSelectedClicked));
-    addSquareBtn(@"Stop All",    @"Stop All — Pause all running downloads", @"hand.raised.fill",        [NSColor colorWithRed:0.88 green:0.18 blue:0.18 alpha:1.0], @selector(onPauseAllClicked));
+    addSquareBtn(@"Add URL",     @"Add URL — Download new file, torrent, or video stream", @"plus.circle.fill",       [NSColor colorWithRed:0.18 green:0.75 blue:0.45 alpha:1.0], @selector(onAddDownloadClicked), nil);
+    addSquareBtn(@"Torrent",     @"Open Torrent — Select and download a .torrent file from disk", @"arrow.down.doc.fill", [NSColor colorWithRed:0.58 green:0.35 blue:0.95 alpha:1.0], @selector(onOpenTorrentClicked), nil);
+    addSquareBtn(@"Resume",      @"Resume — Resume selected paused download", @"play.circle.fill",        [NSColor colorWithRed:0.10 green:0.65 blue:0.30 alpha:1.0], @selector(onResumeSelectedClicked), nil);
+    addSquareBtn(@"Stop ▾",      @"Stop — Click for Stop Selected or Stop All Downloads", @"stop.circle.fill",        [NSColor colorWithRed:0.95 green:0.35 blue:0.10 alpha:1.0], @selector(onStopMenuClicked:), nil);
     addSep();
-    addSquareBtn(@"Delete",      @"Delete — Remove selected download from list", @"trash.fill",              [NSColor colorWithRed:0.45 green:0.55 blue:0.65 alpha:1.0], @selector(onDeleteClicked));
-    addSquareBtn(@"Delete C...", @"Delete Completed — Remove all completed downloads from list", @"xmark.bin.fill",          [NSColor colorWithRed:0.88 green:0.22 blue:0.42 alpha:1.0], @selector(onDeleteCompletedClicked));
+    addSquareBtn(@"Delete ▾",    @"Delete — Click for Delete Selected or Delete All Completed", @"trash.fill",              [NSColor colorWithRed:0.88 green:0.22 blue:0.42 alpha:1.0], @selector(onDeleteMenuClicked:), nil);
     addSep();
-    addSquareBtn(@"Open Folder", @"Open Folder — Reveal downloaded file in Finder", @"folder.fill",             [NSColor colorWithRed:0.25 green:0.65 blue:0.95 alpha:1.0], @selector(onOpenFolderClicked));
+    addSquareBtn(@"Open Folder", @"Open Folder — Reveal downloaded file in Finder", @"folder.fill",             [NSColor colorWithRed:0.25 green:0.65 blue:0.95 alpha:1.0], @selector(onOpenFolderClicked), nil);
     addSep();
-    addSquareBtn(@"Options",     @"Options — Settings, network bonding & preferences", @"gearshape.fill",          [NSColor colorWithRed:0.55 green:0.28 blue:0.88 alpha:1.0], @selector(onPreferencesClicked));
+    addSquareBtn(@"Options",     @"Options — Settings, network bonding & preferences", @"gearshape.fill",          [NSColor colorWithRed:0.55 green:0.28 blue:0.88 alpha:1.0], @selector(onPreferencesClicked), nil);
+    addSquareBtn(@"Extension",   @"Download Browser Extension — Download & extract UDM extension for Chrome, Brave, Edge & Firefox", @"puzzlepiece.extension.fill", [NSColor colorWithRed:0.15 green:0.55 blue:0.95 alpha:1.0], @selector(onDownloadExtensionClicked), nil);
+    addSquareBtn(@"Update",      @"Check for Updates — Update UDM, yt-dlp, and ffmpeg", @"arrow.triangle.2.circlepath.circle.fill", [NSColor colorWithRed:0.10 green:0.70 blue:0.60 alpha:1.0], @selector(onCheckForUpdatesClicked), &_updateImgView);
 
     // Auto-Start Toggle Button
     turbobond::AppSettings initSettings = _orchestrator ? _orchestrator->get_settings() : turbobond::AppSettings{};
@@ -799,7 +1202,8 @@
     _autoStartLbl.toolTip = autoContainer.toolTip;
     [autoContainer addSubview:_autoStartLbl];
 
-    NSButton* autoBtn = [[NSButton alloc] initWithFrame:NSMakeRect(0, 0, btnW, btnH)];
+    UDMToolbarButton* autoBtn = [[UDMToolbarButton alloc] initWithFrame:NSMakeRect(0, 0, btnW, btnH)];
+    autoBtn.hostContainer = autoContainer;
     autoBtn.title = @"";
     autoBtn.bordered = NO;
     autoBtn.bezelStyle = NSBezelStyleShadowlessSquare;
@@ -815,12 +1219,9 @@
     [header addSubview:autoContainer];
     curX += btnW + 2;
 
-    addSquareBtn(@"Scheduler",   @"Scheduler — Set download timers and queue rules", @"clock.fill",              [NSColor colorWithRed:0.90 green:0.30 blue:0.42 alpha:1.0], @selector(onSchedulerClicked));
-    addSep();
-    addSquareBtn(@"Start Qu...", @"Start Queue — Start downloading all queued tasks", @"arrow.down.circle.fill",  [NSColor colorWithRed:0.12 green:0.56 blue:0.88 alpha:1.0], @selector(onStartQueueClicked));
-    addSquareBtn(@"Stop Qu...",  @"Stop Queue — Stop and pause all queued tasks", @"stop.circle.fill",        [NSColor colorWithRed:0.85 green:0.15 blue:0.38 alpha:1.0], @selector(onStopQueueClicked));
-    addSep();
-    addSquareBtn(@"Grabber",     @"Site Grabber — Batch download media from webpage", @"network",                 [NSColor colorWithRed:0.08 green:0.62 blue:0.88 alpha:1.0], @selector(onGrabberClicked));
+    addSquareBtn(@"Scheduler",   @"Scheduler — Set download timers and queue rules", @"clock.fill",              [NSColor colorWithRed:0.90 green:0.30 blue:0.42 alpha:1.0], @selector(onSchedulerClicked), nil);
+    addSquareBtn(@"Queue ▾",     @"Queue — Click for Start Queue or Stop Queue", @"arrow.down.circle.fill",  [NSColor colorWithRed:0.12 green:0.56 blue:0.88 alpha:1.0], @selector(onQueueMenuClicked:), nil);
+    addSquareBtn(@"Grabber",     @"Site Grabber — Batch download media from webpage", @"network",                 [NSColor colorWithRed:0.08 green:0.62 blue:0.88 alpha:1.0], @selector(onGrabberClicked), nil);
 
     // Search Field
     NSSearchField* search = [[NSSearchField alloc] initWithFrame:NSMakeRect(window.contentView.bounds.size.width - 175, 24, 162, 26)];
@@ -1028,12 +1429,13 @@
 }
 
 - (void)startPolling {
-    _pollTimer = [NSTimer timerWithTimeInterval:0.25
+    _pollTimer = [NSTimer timerWithTimeInterval:0.5
                                         repeats:YES
                                           block:^(NSTimer* timer) {
         (void)timer;
         [self refreshDownloads];
     }];
+    _pollTimer.tolerance = 0.15;
     [[NSRunLoop currentRunLoop] addTimer:_pollTimer forMode:NSRunLoopCommonModes];
 }
 
@@ -1074,9 +1476,9 @@
         }
     }
 
-    // Auto-prune completed downloads whose files were deleted externally from disk
+    // Auto-prune completed downloads whose files were deleted externally from disk (every ~10s)
     static int check_deleted_counter = 0;
-    if (++check_deleted_counter % 2 == 0) {
+    if (++check_deleted_counter % 20 == 0) {
         std::vector<std::string> deleted_ids;
         for (const auto& dl : _allDownloads) {
             if (dl.status == "completed" && !dl.filename.empty() && !dl.destination_dir.empty()) {
@@ -1097,16 +1499,8 @@
         }
     }
 
-    // Save all currently selected download IDs to restore after reload
-    std::unordered_set<std::string> selectedDlIds;
-    NSIndexSet* currentSel = _tableView.selectedRowIndexes;
-    for (NSUInteger idx = [currentSel firstIndex]; idx != NSNotFound; idx = [currentSel indexGreaterThanIndex:idx]) {
-        if (idx < _displayedDownloads.size()) {
-            selectedDlIds.insert(_displayedDownloads[idx].id);
-        }
-    }
-
-    _displayedDownloads.clear();
+    std::vector<turbobond::DownloadRecord> newDisplayed;
+    newDisplayed.reserve(_allDownloads.size());
     int64_t total_speed = 0;
     int active_count = 0;
 
@@ -1134,25 +1528,78 @@
             }
         }
 
-        _displayedDownloads.push_back(dl);
+        newDisplayed.push_back(dl);
     }
+
+    // Check if displayed downloads actually changed before triggering expensive AppKit table reloads
+    bool tableChanged = (newDisplayed.size() != _displayedDownloads.size());
+    if (!tableChanged) {
+        for (size_t i = 0; i < newDisplayed.size(); ++i) {
+            const auto& a = newDisplayed[i];
+            const auto& b = _displayedDownloads[i];
+            if (a.id != b.id || a.status != b.status || a.downloaded_size != b.downloaded_size ||
+                a.total_size != b.total_size || a.speed_bps != b.speed_bps ||
+                a.filename != b.filename || a.eta != b.eta ||
+                std::abs(a.progress - b.progress) > 0.005) {
+                tableChanged = true;
+                break;
+            }
+        }
+    }
+
+    static size_t lastAllCount = SIZE_MAX;
+    bool allCountChanged = (_allDownloads.size() != lastAllCount);
+    lastAllCount = _allDownloads.size();
+
+    static int lastFilter = -1;
+    bool filterChanged = (_selectedFilter != lastFilter);
+    lastFilter = _selectedFilter;
 
     double mb_s = static_cast<double>(total_speed) / (1024.0 * 1024.0);
-    _statusBar.pane1Text = [NSString stringWithFormat:@"Total: %lu files", _allDownloads.size()];
-    _statusBar.pane2Text = [NSString stringWithFormat:@"Active: %d downloading", active_count];
-    _statusBar.pane3Text = [NSString stringWithFormat:@"Speed: %.2f MB/s", mb_s];
     [self updateStatusItemWithSpeed:mb_s activeCount:active_count];
 
-    auto adapters = _orchestrator->get_adapters();
-    if (adapters.size() >= 2) {
-        _statusBar.pane4Text = [NSString stringWithFormat:@"Bonded: %s + %s (Active Multi-NIC)", adapters[0].name.c_str(), adapters[1].name.c_str()];
-    } else if (adapters.size() == 1) {
-        _statusBar.pane4Text = [NSString stringWithFormat:@"Bonded: %s (Active)", adapters[0].name.c_str()];
-    } else {
-        _statusBar.pane4Text = @"Bonded: Default Route";
-    }
-    [_statusBar setNeedsDisplay:YES];
+    NSString* p1 = [NSString stringWithFormat:@"Total: %lu files", _allDownloads.size()];
+    NSString* p2 = [NSString stringWithFormat:@"Active: %d downloading", active_count];
+    NSString* p3 = [NSString stringWithFormat:@"Speed: %.2f MB/s", mb_s];
+    NSString* p4 = _statusBar.pane4Text;
 
+    static int adapter_check_counter = 0;
+    if (adapter_check_counter++ % 10 == 0 || !p4 || p4.length == 0) {
+        auto adapters = _orchestrator->get_adapters();
+        if (adapters.size() >= 2) {
+            p4 = [NSString stringWithFormat:@"Bonded: %s + %s (Active Multi-NIC)", adapters[0].name.c_str(), adapters[1].name.c_str()];
+        } else if (adapters.size() == 1) {
+            p4 = [NSString stringWithFormat:@"Bonded: %s (Active)", adapters[0].name.c_str()];
+        } else {
+            p4 = @"Bonded: Default Route";
+        }
+    }
+
+    if (![_statusBar.pane1Text isEqualToString:p1] ||
+        ![_statusBar.pane2Text isEqualToString:p2] ||
+        ![_statusBar.pane3Text isEqualToString:p3] ||
+        ![_statusBar.pane4Text isEqualToString:p4]) {
+        _statusBar.pane1Text = p1;
+        _statusBar.pane2Text = p2;
+        _statusBar.pane3Text = p3;
+        _statusBar.pane4Text = p4;
+        [_statusBar setNeedsDisplay:YES];
+    }
+
+    if (!tableChanged && !allCountChanged && !filterChanged) {
+        return;
+    }
+
+    // Save all currently selected download IDs to restore after reload
+    std::unordered_set<std::string> selectedDlIds;
+    NSIndexSet* currentSel = _tableView.selectedRowIndexes;
+    for (NSUInteger idx = [currentSel firstIndex]; idx != NSNotFound; idx = [currentSel indexGreaterThanIndex:idx]) {
+        if (idx < _displayedDownloads.size()) {
+            selectedDlIds.insert(_displayedDownloads[idx].id);
+        }
+    }
+
+    _displayedDownloads = std::move(newDisplayed);
     [_tableView reloadData];
 
     _isUpdatingSelection = YES;

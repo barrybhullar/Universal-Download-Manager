@@ -461,6 +461,16 @@ void TorrentEngine::alert_loop() {
             continue;
         }
 
+        bool no_torrents = false;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
+            no_torrents = handles_.empty();
+        }
+        if (no_torrents) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+            continue;
+        }
+
         session_->post_torrent_updates();
 
         std::vector<lt::alert*> alerts;
