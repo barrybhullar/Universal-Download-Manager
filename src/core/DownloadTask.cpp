@@ -44,6 +44,7 @@ static inline int64_t udm_pwrite(int fd, const void* buf, size_t len, int64_t of
 }
 static inline int udm_fsync(int fd) { return _commit(fd); }
 static inline int udm_ftruncate(int fd, int64_t length) { return _chsize_s(fd, length) == 0 ? 0 : -1; }
+static inline bool udm_is_executable(const char* p) { return p && _access(p, 0) == 0; }
 static inline void udm_kill_pid(int64_t pid) {
     if (pid <= 0) return;
     HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid));
@@ -64,6 +65,7 @@ static inline int64_t udm_write(int fd, const void* buf, size_t len) { return st
 static inline int64_t udm_pwrite(int fd, const void* buf, size_t len, int64_t offset) { return static_cast<int64_t>(pwrite(fd, buf, len, offset)); }
 static inline int udm_fsync(int fd) { return fsync(fd); }
 static inline int udm_ftruncate(int fd, int64_t length) { return ftruncate(fd, length); }
+static inline bool udm_is_executable(const char* p) { return p && access(p, X_OK) == 0; }
 static inline void udm_kill_pid(int64_t pid) {
     if (pid > 0) {
         kill(static_cast<pid_t>(pid), SIGTERM);
@@ -745,7 +747,7 @@ bool DownloadTask::write_stream_chunk(const char* data, size_t size, int64_t off
     }
 
     if (data && size > 0 && stream_fd_ >= 0) {
-        ssize_t written = 0;
+        int64_t written = 0;
         if (offset >= 0) {
             written = udm_pwrite(stream_fd_, data, size, offset);
         } else {
@@ -1385,54 +1387,74 @@ void DownloadTask::run_ytdlp() {
     turbobond::AppSettings settings;
     if (db_) settings = db_->get_settings();
 
+#ifdef _WIN32
+    std::string managed_ytdlp = Updater::get_managed_bin_dir() + "\\yt-dlp.exe";
+#else
     std::string managed_ytdlp = Updater::get_managed_bin_dir() + "/yt-dlp";
+#endif
     std::string ytdlp_path = "";
-    if (access(managed_ytdlp.c_str(), X_OK) == 0) {
+    if (udm_is_executable(managed_ytdlp.c_str())) {
         ytdlp_path = managed_ytdlp;
-    } else if (!settings.ytdlp_path.empty() && access(settings.ytdlp_path.c_str(), X_OK) == 0) {
+    } else if (!settings.ytdlp_path.empty() && udm_is_executable(settings.ytdlp_path.c_str())) {
         ytdlp_path = settings.ytdlp_path;
     }
     if (ytdlp_path.empty()) {
+#ifdef _WIN32
+        const char* candidates[] = { "yt-dlp.exe", "yt-dlp" };
+#else
         const char* candidates[] = {
             "/opt/homebrew/bin/yt-dlp",
             "/usr/local/bin/yt-dlp",
             "/usr/bin/yt-dlp",
             "yt-dlp"
         };
+#endif
         for (const char* c : candidates) {
-            if (access(c, X_OK) == 0) {
+            if (udm_is_executable(c)) {
                 ytdlp_path = c;
                 break;
             }
         }
     }
     if (ytdlp_path.empty()) {
+#ifdef _WIN32
+        ytdlp_path = "yt-dlp.exe";
+#else
         ytdlp_path = "/opt/homebrew/bin/yt-dlp";
+#endif
     }
 
+#ifdef _WIN32
+    std::string managed_ffmpeg = Updater::get_managed_bin_dir() + "\\ffmpeg.exe";
+#else
     std::string managed_ffmpeg = Updater::get_managed_bin_dir() + "/ffmpeg";
+#endif
     std::string ffmpeg_path = "";
-    if (access(managed_ffmpeg.c_str(), X_OK) == 0) {
+    if (udm_is_executable(managed_ffmpeg.c_str())) {
         ffmpeg_path = managed_ffmpeg;
-    } else if (!settings.ffmpeg_path.empty() && access(settings.ffmpeg_path.c_str(), X_OK) == 0) {
+    } else if (!settings.ffmpeg_path.empty() && udm_is_executable(settings.ffmpeg_path.c_str())) {
         ffmpeg_path = settings.ffmpeg_path;
     }
     if (ffmpeg_path.empty()) {
+#ifdef _WIN32
+        const char* ffmpeg_candidates[] = { "ffmpeg.exe", "ffmpeg" };
+#else
         const char* ffmpeg_candidates[] = {
             "/opt/homebrew/bin/ffmpeg",
             "/usr/local/bin/ffmpeg",
             "/usr/bin/ffmpeg",
             "ffmpeg"
         };
+#endif
         for (const char* c : ffmpeg_candidates) {
-            if (access(c, X_OK) == 0) {
+            if (udm_is_executable(c)) {
                 ffmpeg_path = c;
                 break;
             }
         }
     }
 
-    if (access(ytdlp_path.c_str(), X_OK) != 0 && ytdlp_path != "yt-dlp") {
+    if (!udm_is_executable(ytdlp_path.c_str()) && ytdlp_path != "yt-dlp" && ytdlp_path != "yt-dlp.exe") {
         std::cerr << "[UDM] yt-dlp executable not found at: " << ytdlp_path << std::endl;
         record_.status = "error";
         if (db_) db_->update_progress(record_.id, 0, record_.total_size, 0, 0, "error");
@@ -1834,7 +1856,12 @@ void DownloadTask::run_ytdlp() {
         }
     }
 
-    if (WIFEXITED(status) && WEXITSTATUS(status) == 0 && file_exists) {
+#ifdef _WIN32
+    bool proc_ok = (status == 0);
+#else
+    bool proc_ok = (WIFEXITED(status) && WEXITSTATUS(status) == 0);
+#endif
+    if (proc_ok && file_exists) {
         record_.status = "completed";
         record_.progress = 100.0;
         record_.speed_bps = 0;
