@@ -17,24 +17,30 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup vcpkg & dependencies
-        uses: lukka/run-vcpkg@v11
+      - name: Cache vcpkg packages
+        uses: actions/cache@v4
         with:
-          vcpkgGitCommitId: '2024.10.21'
-          vcpkgArguments: 'curl[openssl] sqlite3 libtorrent openssl'
-          vcpkgTriplet: 'x64-windows'
-          runVcpkgFormatString: 'vcpkg install {vcpkgArguments} --triplet {vcpkgTriplet}'
+          path: vcpkg_installed
+          key: ${{ runner.os }}-vcpkg-${{ hashFiles('vcpkg.json') }}
+
+      - name: Install dependencies via vcpkg
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install --triplet x64-windows
 
       - name: Configure CMake
+        shell: pwsh
         run: |
           cmake -B build -G "Visual Studio 17 2022" -A x64 `
-            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=x64-windows
 
       - name: Build Release binaries & tests
+        shell: pwsh
         run: cmake --build build --config Release --parallel
 
       - name: Run Unit & Audit Test Suites
+        shell: pwsh
         run: |
           $env:PATH = "$(Resolve-Path build\Release);$(Resolve-Path vcpkg_installed\x64-windows\bin);$env:PATH"
           .\build\Release\test_suite.exe

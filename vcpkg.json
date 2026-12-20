@@ -1,0 +1,13 @@
+{
+  "name": "universal-download-manager",
+  "version-string": "2.2.9",
+  "dependencies": [
+    {
+      "name": "curl",
+      "features": ["openssl"]
+    },
+    "openssl",
+    "sqlite3",
+    "libtorrent"
+  ]
+}
