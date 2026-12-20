@@ -1,40 +1,33 @@
 # Universal Download Manager (UDM)
 
-**Universal Download Manager (UDM)** is a high-speed, native macOS multi-interface network bonding download manager and BitTorrent client built in Modern C++ (C++20) and Apple Cocoa/AppKit.
+High-speed multi-interface download manager for macOS with browser extension integration, video/audio stream capture, BitTorrent/magnet support, and built-in GitHub Releases auto-updates.
 
-## Key Features
+## Download & Install (macOS 14+)
 
-- **Multi-Interface Network Bonding:** Aggregates bandwidth across multiple physical network interfaces (`en0` Wi-Fi, `en7` Gigabit Ethernet, USB 4G/5G Tethering) via socket-level interface binding (`IP_BOUNDIF`).
-- **High-Performance Multi-Segment Engine:** Dynamically splits HTTP/HTTPS file transfers into parallel segmented chunks with dynamic work-stealing.
-- **Integrated BitTorrent Client:** Embedded `libtorrent-rasterbar` engine for peer swarm downloading with multi-adapter routing.
-- **Native macOS Interface:** 100% native AppKit UI with traffic-light window controls, dark mode, real-time speed graphs, and standalone popout stream inspectors.
-- **Local IPC Bridge:** RESTful JSON API running on `http://127.0.0.1:41785` for browser extensions and external integrations.
-- **Browser Extension:** "UDM - Universal Download Manager" Chrome/Brave extension featuring network request sniffing, media stream detection (HLS/DASH/MP4), floating download widget, and magnet click capture.
+1. Download **`UniversalDownloaderManager.dmg`** and **`udm-extension.zip`** from the [Latest Release](https://github.com/barrybhullar/Universal-Download-Manager/releases/latest).
+2. Open `UniversalDownloaderManager.dmg` and drag **Universal Download Manager.app** into **Applications**.
+3. Launch **Universal Download Manager** from Applications (runs in the macOS top menu bar when closed).
 
-## Build & Installation
+### Browser Extension Setup
 
-### Requirements
-- macOS 14.0+
-- Xcode Command Line Tools (`clang++` with C++20 support)
-- `libtorrent-rasterbar`, `openssl@3`, `sqlite3`, `curl`
+#### Chrome, Brave, Edge, Vivaldi, Opera
+1. Unzip `udm-extension.zip` into a permanent folder.
+2. Open `chrome://extensions` (or `brave://extensions` / `edge://extensions`), enable **Developer mode**, and click **Load unpacked** → select the unzipped extension folder.
+3. Run `install_native_host.sh` from the release assets to enable automatic app launch when UDM is closed.
 
-### Building Native Application
-```bash
-# Build binary and bundle application
-make clean
-make all
+#### Mozilla Firefox (121+)
+1. Unzip `udm-extension.zip` into a permanent folder.
+2. Open `about:debugging#/runtime/this-firefox` → click **Load Temporary Add-on...** → select `manifest.json` (or install signed `.xpi` when published).
+3. Run `install_native_host.sh` to register `~/Library/Application Support/Mozilla/NativeMessagingHosts/com.sirradudes.udm.host.json`.
 
-# Package macOS Disk Image (DMG)
-make dmg
+## Features
+- Multi-connection & multi-interface network bonding for maximum download speed
+- Built-in **Auto-Updater** (checks GitHub Releases, verifies SHA-256 checksum, and installs updates automatically)
+- Unified browser extension video card (8K to 360p, WAV, MP3) + floating video download button
+- Auto-launch desktop app from browser extension via Native Messaging
+- Background menu bar mode (hides from Dock when window is closed)
+- Categorized downloads (`Video`, `Audio`, `Compressed`, `Documents`, `Programs`, `Torrents`)
+- Duplicate & on-disk file conflict resolution (`Replace`, `Auto-Rename`, `Reveal in Finder`)
 
-# Install to /Applications
-make install
-```
-
-## Architecture
-
-- `src/core/`: Network interface enumeration (`NetworkInterface`), multi-threaded range downloader (`DownloadTask`), BitTorrent engine (`TorrentEngine`), and system orchestrator (`Orchestrator`).
-- `src/ui/`: Native Cocoa interface (`MainWindow`, `PopoutDownloader`, `PreferencesWindow`, `DownloadConfirmationDialog`).
-- `src/net/`: Local loopback HTTP REST bridge (`ExtensionBridge`).
-- `src/storage/`: SQLite3 database persistence (`Database`).
-- `extension/`: Chrome/Brave Manifest V3 browser extension.
+## Checksums
+Verify downloads against `checksums.sha256` included in each release.
