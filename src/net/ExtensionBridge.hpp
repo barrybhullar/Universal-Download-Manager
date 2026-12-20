@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <memory>
 #include <thread>
@@ -16,13 +17,18 @@ public:
     bool start();
     void stop();
 
+    // Security & input validation helpers (exposed for unit testing)
+    static bool is_allowed_origin(const std::string& origin);
+    static bool is_allowed_url_scheme(const std::string& url);
+    static std::string sanitize_destination_dir(const std::string& raw_dir);
+
 private:
     void server_loop();
-    void handle_client(int client_fd);
+    void handle_client(intptr_t client_fd);
 
     std::shared_ptr<Orchestrator> orchestrator_;
     int port_;
-    int server_fd_{-1};
+    intptr_t server_fd_{-1};
     std::atomic<bool> is_running_{false};
     std::thread server_thread_;
 };

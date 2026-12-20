@@ -1,6 +1,8 @@
 #include "Orchestrator.hpp"
+#ifndef _WIN32
 #include <pwd.h>
 #include <unistd.h>
+#endif
 #include <random>
 #include <sstream>
 #include <iomanip>
@@ -27,12 +29,18 @@ static std::string generate_id() {
 
 Orchestrator::Orchestrator(const std::string& db_path) {
     db_ = std::make_shared<Database>(db_path);
+#ifdef _WIN32
+    const char* local_app = std::getenv("LOCALAPPDATA");
+    std::string base = local_app ? std::string(local_app) : ".";
+    std::string resume_dir = base + "\\UDM\\torrents";
+#else
     std::string home = "/tmp";
     struct passwd* pw = getpwuid(getuid());
     if (pw && pw->pw_dir) {
         home = pw->pw_dir;
     }
     std::string resume_dir = home + "/Library/Application Support/UDM/torrents";
+#endif
     torrent_engine_ = std::make_shared<TorrentEngine>(db_, resume_dir);
 }
 

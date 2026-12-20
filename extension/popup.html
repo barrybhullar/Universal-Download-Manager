@@ -516,6 +516,32 @@
             margin-top: 10px;
             font-family: ui-monospace, monospace;
         }
+        .btn-pause-ext {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 5px 10px;
+            border-radius: 7px;
+            border: 1px solid rgba(245, 158, 11, 0.45);
+            background: rgba(245, 158, 11, 0.16);
+            color: #fbbf24;
+            font-size: 10px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: all 0.15s;
+            margin-right: 8px;
+        }
+        .btn-pause-ext:hover {
+            background: rgba(245, 158, 11, 0.3);
+        }
+        .btn-pause-ext.is-paused {
+            border-color: rgba(16, 185, 129, 0.45);
+            background: rgba(16, 185, 129, 0.18);
+            color: #34d399;
+        }
+        .btn-pause-ext.is-paused:hover {
+            background: rgba(16, 185, 129, 0.32);
+        }
     </style>
 </head>
 <body>
@@ -538,10 +564,16 @@
             <div class="master-title" id="master-title">⚡ UDM EXTENSION: ON</div>
             <div class="master-subtitle" id="master-subtitle">Automated download capture enabled</div>
         </div>
-        <label class="master-toggle">
-            <input type="checkbox" id="toggle-master" checked>
-            <span class="master-slider"></span>
-        </label>
+        <div style="display:flex;align-items:center;flex-shrink:0;">
+            <button id="btn-pause-ext" class="btn-pause-ext" title="Pause or Resume UDM Extension">
+                <svg id="pause-ext-icon" width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+                <span id="pause-ext-label">Pause</span>
+            </button>
+            <label class="master-toggle">
+                <input type="checkbox" id="toggle-master" checked>
+                <span class="master-slider"></span>
+            </label>
+        </div>
     </div>
 
     <!-- Detected Media on this Page -->

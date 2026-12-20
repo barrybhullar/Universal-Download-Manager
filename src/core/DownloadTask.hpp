@@ -13,7 +13,7 @@ namespace turbobond {
 
 using ProgressCallback = std::function<void(const DownloadRecord& dl, const std::vector<StreamSegment>& segments)>;
 
-class DownloadTask {
+class DownloadTask : public std::enable_shared_from_this<DownloadTask> {
 public:
     DownloadTask(DownloadRecord record, std::shared_ptr<Database> db, std::vector<NetworkAdapter> adapters,
                  const std::string& cookies = "", const std::string& user_agent = "", const std::string& referer = "");
@@ -59,7 +59,7 @@ private:
     std::atomic<bool> is_stream_tunnel_{false};
     std::atomic<bool> supports_ranges_{true};
     std::atomic<int64_t> total_downloaded_{0};
-    std::atomic<pid_t> ytdlp_pid_{0};
+    std::atomic<int64_t> ytdlp_pid_{0};
     std::atomic<bool> segments_dirty_{false};
     std::atomic<int> fatal_auth_errors_{0};
     std::atomic<int> last_http_code_{0};

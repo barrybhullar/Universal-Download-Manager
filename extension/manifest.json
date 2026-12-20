@@ -1,7 +1,13 @@
 {
   "manifest_version": 3,
   "name": "UDM - Universal Download Manager",
-  "version": "2.1.1",
+  "version": "2.2.9",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "udm@sirradudes.com",
+      "strict_min_version": "121.0"
+    }
+  },
   "description": "Send downloads, videos, audio, and Torrents directly to Universal Download Manager (UDM) — with YouTube video stream detection, IDM-style floating download panel, and multi-interface bonded downloading.",
   "icons": {
     "16": "icons/icon16.png",
@@ -17,7 +23,8 @@
     "notifications",
     "tabs",
     "webRequest",
-    "cookies"
+    "cookies",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "http://127.0.0.1:41785/*",

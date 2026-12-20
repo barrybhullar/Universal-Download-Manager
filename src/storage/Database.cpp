@@ -2,8 +2,10 @@
 #include <iostream>
 #include <chrono>
 #include <filesystem>
+#ifndef _WIN32
 #include <pwd.h>
 #include <unistd.h>
+#endif
 
 namespace turbobond {
 
@@ -13,6 +15,13 @@ static inline std::string safe_text(sqlite3_stmt* stmt, int col) {
 }
 
 static std::string get_default_download_path() {
+#ifdef _WIN32
+    const char* home = getenv("USERPROFILE");
+    if (home) {
+        return std::string(home) + "\\Downloads\\UDM Downloads";
+    }
+    return "C:\\Users\\Public\\Downloads\\UDM Downloads";
+#else
     const char* home = getenv("HOME");
     if (!home) {
         struct passwd* pw = getpwuid(getuid());
@@ -22,6 +31,7 @@ static std::string get_default_download_path() {
         return std::string(home) + "/Downloads/UDM Downloads";
     }
     return "/tmp/UDM Downloads";
+#endif
 }
 
 Database::Database(const std::string& db_path) : db_path_(db_path) {}

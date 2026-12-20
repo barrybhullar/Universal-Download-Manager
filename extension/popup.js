@@ -17,6 +17,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     const masterSwitchCard = document.getElementById('master-switch-card');
     const masterTitle = document.getElementById('master-title');
     const masterSubtitle = document.getElementById('master-subtitle');
+    const btnPauseExt = document.getElementById('btn-pause-ext');
+    const pauseExtIcon = document.getElementById('pause-ext-icon');
+    const pauseExtLabel = document.getElementById('pause-ext-label');
     const filesContainer = document.getElementById('detected-files-container');
     const filesCount = document.getElementById('files-count');
     const filesList = document.getElementById('files-list');
@@ -36,13 +39,41 @@ document.addEventListener('DOMContentLoaded', async () => {
             masterSwitchCard.classList.remove('disabled');
             masterTitle.innerHTML = '⚡ UDM EXTENSION: ON';
             masterSubtitle.innerText = 'Automated download capture enabled';
+            if (btnPauseExt) {
+                btnPauseExt.classList.remove('is-paused');
+                pauseExtLabel.innerText = 'Pause';
+                pauseExtIcon.innerHTML = '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>';
+            }
+            if (chrome.action) {
+                chrome.action.setBadgeText({ text: '' });
+            }
         } else {
             masterSwitchCard.classList.add('disabled');
             masterTitle.innerHTML = '⏸ UDM EXTENSION: OFF';
             masterSubtitle.innerText = 'Extension paused — browser handles downloads';
+            if (btnPauseExt) {
+                btnPauseExt.classList.add('is-paused');
+                pauseExtLabel.innerText = 'Resume';
+                pauseExtIcon.innerHTML = '<polygon points="6,4 20,12 6,20"/>';
+            }
+            if (chrome.action) {
+                chrome.action.setBadgeBackgroundColor({ color: '#dc2626' });
+                if (chrome.action.setBadgeTextColor) {
+                    chrome.action.setBadgeTextColor({ color: '#ffffff' });
+                }
+                chrome.action.setBadgeText({ text: 'OFF' });
+            }
         }
     }
     updateMasterUI(settings.extensionEnabled !== false);
+
+    if (btnPauseExt) {
+        btnPauseExt.addEventListener('click', async () => {
+            const nextEnabled = !toggleMaster.checked;
+            updateMasterUI(nextEnabled);
+            await chrome.storage.local.set({ extensionEnabled: nextEnabled });
+        });
+    }
 
     toggleMaster.addEventListener('change', async () => {
         const enabled = toggleMaster.checked;

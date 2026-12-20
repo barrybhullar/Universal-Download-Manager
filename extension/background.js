@@ -1,5 +1,38 @@
 const UDM_API = 'http://127.0.0.1:41785';
 
+function syncExtensionBadge(enabled) {
+    if (!chrome.action) return;
+    try {
+        if (enabled) {
+            chrome.action.setBadgeText({ text: '' });
+        } else {
+            chrome.action.setBadgeBackgroundColor({ color: '#dc2626' });
+            if (chrome.action.setBadgeTextColor) {
+                chrome.action.setBadgeTextColor({ color: '#ffffff' });
+            }
+            chrome.action.setBadgeText({ text: 'OFF' });
+        }
+    } catch (_) {}
+}
+
+chrome.storage.local.get({ extensionEnabled: true }, (res) => {
+    syncExtensionBadge(res.extensionEnabled !== false);
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.extensionEnabled) {
+        syncExtensionBadge(changes.extensionEnabled.newValue !== false);
+    }
+});
+
+if (chrome.runtime && chrome.runtime.onStartup) {
+    chrome.runtime.onStartup.addListener(() => {
+        chrome.storage.local.get({ extensionEnabled: true }, (res) => {
+            syncExtensionBadge(res.extensionEnabled !== false);
+        });
+    });
+}
+
 // In-memory media registry: tabId -> Array of MediaItems
 const tabMedia = new Map();
 
@@ -840,8 +873,16 @@ if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
                     capture_file_types: DEFAULT_CAPTURE_EXTS
                 });
 
-                const isAppRunning = await checkAppHealth();
-                if (!isAppRunning || !shouldCaptureDownload(downloadItem, autoCapture, capture_file_types)) {
+                if (!shouldCaptureDownload(downloadItem, autoCapture, capture_file_types)) {
+                    suggest();
+                    return;
+                }
+
+                let isAppRunning = await checkAppHealth();
+                if (!isAppRunning) {
+                    isAppRunning = await ensureAppRunning();
+                }
+                if (!isAppRunning) {
                     suggest();
                     return;
                 }
@@ -977,8 +1018,12 @@ chrome.downloads.onCreated.addListener(async (downloadItem) => {
             capture_file_types: DEFAULT_CAPTURE_EXTS
         });
 
-        const isAppRunning = await checkAppHealth();
-        if (!isAppRunning || !shouldCaptureDownload(downloadItem, autoCapture, capture_file_types)) return;
+        if (!shouldCaptureDownload(downloadItem, autoCapture, capture_file_types)) return;
+        let isAppRunning = await checkAppHealth();
+        if (!isAppRunning) {
+            isAppRunning = await ensureAppRunning();
+        }
+        if (!isAppRunning) return;
 
         const url = downloadItem.finalUrl || downloadItem.url;
         if (!url || isBrowserVirtualStream(url)) return;
@@ -1138,7 +1183,7 @@ async function sendDownloadToApp(url, filename = '', sizeBytes = 0, pageUrl = ''
         if (now - entry.timestamp > 20000) recentSentUrls.delete(u);
     }
 
-    try {
+    const postDownload = async () => {
         const res = await fetch(`${UDM_API}/add-download`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -1165,7 +1210,17 @@ async function sendDownloadToApp(url, filename = '', sizeBytes = 0, pageUrl = ''
             notifyUser('UDM Error', data.error || 'Failed to start download.');
             return { success: false, error: data.error };
         }
+    };
+
+    try {
+        return await postDownload();
     } catch (err) {
+        const launched = await ensureAppRunning();
+        if (launched) {
+            try {
+                return await postDownload();
+            } catch (_) {}
+        }
         notifyUser('UDM Offline', 'Please launch Universal Download Manager from /Applications.');
         return { success: false, error: 'App not running' };
     }
@@ -1173,7 +1228,7 @@ async function sendDownloadToApp(url, filename = '', sizeBytes = 0, pageUrl = ''
 
 // 6. Send torrent / magnet to UDM Desktop Application
 async function sendTorrentToApp(magnetUrl) {
-    try {
+    const postTorrent = async () => {
         const res = await fetch(`${UDM_API}/add-torrent`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -1187,7 +1242,17 @@ async function sendTorrentToApp(magnetUrl) {
             notifyUser('UDM Error', data.error || 'Failed to add torrent.');
             return { success: false, error: data.error };
         }
+    };
+
+    try {
+        return await postTorrent();
     } catch (err) {
+        const launched = await ensureAppRunning();
+        if (launched) {
+            try {
+                return await postTorrent();
+            } catch (_) {}
+        }
         notifyUser('UDM Offline', 'Please launch Universal Download Manager first.');
         return { success: false, error: 'App not running' };
     }
@@ -1213,8 +1278,66 @@ async function checkAppHealth() {
                 bypassedUrls.set(u, now);
             }
         }
+        if (isOk && data.version && chrome.runtime && chrome.runtime.getManifest) {
+            const extVer = chrome.runtime.getManifest().version || '0.0.0';
+            if (data.version !== extVer) {
+                const { lastAutoReloadVersion } = await chrome.storage.local.get({ lastAutoReloadVersion: '' });
+                if (lastAutoReloadVersion !== data.version) {
+                    await chrome.storage.local.set({ lastAutoReloadVersion: data.version });
+                    setTimeout(() => {
+                        try { chrome.runtime.reload(); } catch (_) {}
+                    }, 1500);
+                }
+            }
+        }
         return isOk;
     } catch (_) { return false; }
+}
+
+const NATIVE_HOST_NAME = 'com.sirradudes.udm.host';
+let appLaunchPromise = null;
+
+async function ensureAppRunning(timeoutMs = 5000) {
+    if (await checkAppHealth()) return true;
+    if (appLaunchPromise) return appLaunchPromise;
+
+    appLaunchPromise = (async () => {
+        if (!chrome.runtime || !chrome.runtime.sendNativeMessage) {
+            return false;
+        }
+        const nativeRes = await new Promise((resolve) => {
+            try {
+                chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, { action: 'launch' }, (resp) => {
+                    if (chrome.runtime.lastError) {
+                        console.warn('[UDM] Native host launch unavailable:', chrome.runtime.lastError.message);
+                        resolve(null);
+                    } else {
+                        resolve(resp || null);
+                    }
+                });
+            } catch (e) {
+                console.warn('[UDM] Native host invocation failed:', e);
+                resolve(null);
+            }
+        });
+
+        if (!nativeRes || !nativeRes.ok) {
+            return false;
+        }
+
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+            if (await checkAppHealth()) return true;
+            await new Promise((r) => setTimeout(r, 250));
+        }
+        return await checkAppHealth();
+    })();
+
+    try {
+        return await appLaunchPromise;
+    } finally {
+        appLaunchPromise = null;
+    }
 }
 
 // Periodically sync settings from desktop app

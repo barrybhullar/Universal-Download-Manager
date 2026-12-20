@@ -1,11 +1,76 @@
 #include "DownloadTask.hpp"
+#include "Updater.hpp"
 #include "Orchestrator.hpp"
 #include <curl/curl.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <io.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#ifndef O_CREAT
+#define O_CREAT _O_CREAT
+#endif
+#ifndef O_WRONLY
+#define O_WRONLY _O_WRONLY
+#endif
+#ifndef O_APPEND
+#define O_APPEND _O_APPEND
+#endif
+#ifndef O_BINARY
+#define O_BINARY _O_BINARY
+#endif
+static inline int udm_open(const char* path, int flags, int mode) {
+    return _open(path, flags | _O_BINARY, mode);
+}
+static inline int udm_close(int fd) { return _close(fd); }
+static inline int64_t udm_write(int fd, const void* buf, size_t len) {
+    return static_cast<int64_t>(_write(fd, buf, static_cast<unsigned int>(len)));
+}
+static inline int64_t udm_pwrite(int fd, const void* buf, size_t len, int64_t offset) {
+    HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    OVERLAPPED ov{};
+    uint64_t uoff = static_cast<uint64_t>(offset);
+    ov.Offset = static_cast<DWORD>(uoff & 0xFFFFFFFFULL);
+    ov.OffsetHigh = static_cast<DWORD>((uoff >> 32) & 0xFFFFFFFFULL);
+    DWORD written = 0;
+    if (!WriteFile(h, buf, static_cast<DWORD>(len), &written, &ov)) {
+        return -1;
+    }
+    return static_cast<int64_t>(written);
+}
+static inline int udm_fsync(int fd) { return _commit(fd); }
+static inline int udm_ftruncate(int fd, int64_t length) { return _chsize_s(fd, length) == 0 ? 0 : -1; }
+static inline void udm_kill_pid(int64_t pid) {
+    if (pid <= 0) return;
+    HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid));
+    if (h) {
+        TerminateProcess(h, 1);
+        CloseHandle(h);
+    }
+}
+#else
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <signal.h>
+static inline int udm_open(const char* path, int flags, int mode) { return open(path, flags, mode); }
+static inline int udm_close(int fd) { return close(fd); }
+static inline int64_t udm_write(int fd, const void* buf, size_t len) { return static_cast<int64_t>(write(fd, buf, len)); }
+static inline int64_t udm_pwrite(int fd, const void* buf, size_t len, int64_t offset) { return static_cast<int64_t>(pwrite(fd, buf, len, offset)); }
+static inline int udm_fsync(int fd) { return fsync(fd); }
+static inline int udm_ftruncate(int fd, int64_t length) { return ftruncate(fd, length); }
+static inline void udm_kill_pid(int64_t pid) {
+    if (pid > 0) {
+        kill(static_cast<pid_t>(pid), SIGTERM);
+        kill(static_cast<pid_t>(pid), SIGKILL);
+    }
+}
+#endif
 #include <iostream>
 #include <chrono>
 #include <filesystem>
@@ -33,7 +98,7 @@ struct WriteContext {
 
     void flush() {
         if (!buffer.empty() && fd >= 0) {
-            pwrite(fd, buffer.data(), buffer.size(), buffer_start_offset);
+            udm_pwrite(fd, buffer.data(), buffer.size(), buffer_start_offset);
             buffer.clear();
         }
         if (uncommitted_segment_bytes > 0 && segment && segment_mutex) {
@@ -140,7 +205,26 @@ void DownloadTask::async_probe() {
 }
 
 DownloadTask::~DownloadTask() {
-    cancel();
+    is_paused_ = true;
+    is_running_ = false;
+    int64_t p = ytdlp_pid_.load();
+    if (p > 0) {
+        udm_kill_pid(p);
+    }
+    {
+        std::lock_guard<std::mutex> slock(stream_mutex_);
+        if (stream_fd_ >= 0) {
+            udm_close(stream_fd_);
+            stream_fd_ = -1;
+        }
+    }
+    if (monitor_thread_.joinable()) {
+        if (std::this_thread::get_id() != monitor_thread_.get_id()) {
+            monitor_thread_.join();
+        } else {
+            monitor_thread_.detach();
+        }
+    }
 }
 
 std::vector<StreamSegment> DownloadTask::get_segments() const {
@@ -167,7 +251,8 @@ void DownloadTask::start(ProgressCallback callback) {
     is_paused_ = false;
     progress_callback_ = callback;
 
-    monitor_thread_ = std::thread([this]() {
+    std::shared_ptr<DownloadTask> self = weak_from_this().lock();
+    monitor_thread_ = std::thread([this, self]() {
         run();
     });
 }
@@ -175,9 +260,9 @@ void DownloadTask::start(ProgressCallback callback) {
 void DownloadTask::pause() {
     is_paused_ = true;
     is_running_ = false;
-    pid_t p = ytdlp_pid_.load();
+    int64_t p = ytdlp_pid_.load();
     if (p > 0) {
-        kill(p, SIGTERM);
+        udm_kill_pid(p);
     }
     record_.status = "paused";
     record_.speed_bps = 0;
@@ -190,15 +275,14 @@ void DownloadTask::pause() {
 void DownloadTask::cancel() {
     is_paused_ = true;
     is_running_ = false;
-    pid_t p = ytdlp_pid_.load();
+    int64_t p = ytdlp_pid_.load();
     if (p > 0) {
-        kill(p, SIGTERM);
-        kill(p, SIGKILL);
+        udm_kill_pid(p);
     }
     {
         std::lock_guard<std::mutex> slock(stream_mutex_);
         if (stream_fd_ >= 0) {
-            close(stream_fd_);
+            udm_close(stream_fd_);
             stream_fd_ = -1;
         }
     }
@@ -648,7 +732,7 @@ bool DownloadTask::write_stream_chunk(const char* data, size_t size, int64_t off
             std::filesystem::create_directories(record_.destination_dir);
         } catch (...) {}
         std::string full_dest_path = record_.destination_dir + "/" + record_.filename;
-        stream_fd_ = open(full_dest_path.c_str(), O_CREAT | O_WRONLY | (offset >= 0 ? 0 : O_APPEND), 0644);
+        stream_fd_ = udm_open(full_dest_path.c_str(), O_CREAT | O_WRONLY | (offset >= 0 ? 0 : O_APPEND), 0644);
         if (stream_fd_ < 0) {
             std::cerr << "[UDM Stream] Error opening destination file: " << full_dest_path << std::endl;
             return false;
@@ -663,9 +747,9 @@ bool DownloadTask::write_stream_chunk(const char* data, size_t size, int64_t off
     if (data && size > 0 && stream_fd_ >= 0) {
         ssize_t written = 0;
         if (offset >= 0) {
-            written = pwrite(stream_fd_, data, size, offset);
+            written = udm_pwrite(stream_fd_, data, size, offset);
         } else {
-            written = write(stream_fd_, data, size);
+            written = udm_write(stream_fd_, data, size);
         }
         if (written > 0) {
             total_downloaded_.fetch_add(written);
@@ -716,8 +800,8 @@ bool DownloadTask::write_stream_chunk(const char* data, size_t size, int64_t off
 
     if (reached_end) {
         if (stream_fd_ >= 0) {
-            fsync(stream_fd_);
-            close(stream_fd_);
+            udm_fsync(stream_fd_);
+            udm_close(stream_fd_);
             stream_fd_ = -1;
         }
         int64_t final_bytes = total_downloaded_.load();
@@ -760,7 +844,7 @@ void DownloadTask::run() {
             }
             std::lock_guard<std::mutex> slock(stream_mutex_);
             if (stream_fd_ >= 0) {
-                close(stream_fd_);
+                udm_close(stream_fd_);
                 stream_fd_ = -1;
             }
             return;
@@ -836,6 +920,23 @@ void DownloadTask::run() {
             piece_size = (record_.total_size > 0) ? record_.total_size : (1024 * 1024LL);
         }
 
+        // Determine parallel worker count from settings (Auto = 16 for >=16MB, 24 for >=128MB)
+        int max_parallel = (record_.total_size >= 128 * 1024 * 1024LL) ? 24 : 16;
+        if (db_) {
+            auto s = db_->get_settings();
+            if (s.max_connections > 0) max_parallel = s.max_connections;
+        }
+        if (!supports_ranges_ || record_.total_size <= 0) {
+            max_parallel = 1;
+        }
+
+        // Ensure enough pieces exist to saturate all parallel workers
+        if (record_.total_size >= 5 * 1024 * 1024LL && max_parallel > 1) {
+            int64_t target_piece = record_.total_size / max_parallel;
+            if (target_piece < 2 * 1024 * 1024LL) target_piece = 2 * 1024 * 1024LL;
+            if (target_piece < piece_size) piece_size = target_piece;
+        }
+
         if (!has_saved_segments) {
             std::lock_guard<std::mutex> lock(segments_mutex_);
             segments_.clear();
@@ -904,21 +1005,11 @@ void DownloadTask::run() {
             std::filesystem::create_directories(record_.destination_dir);
         } catch (...) {}
         std::string full_dest_path = record_.destination_dir + "/" + record_.filename;
-        int shared_fd = open(full_dest_path.c_str(), O_CREAT | O_RDWR, 0644);
+        int shared_fd = udm_open(full_dest_path.c_str(), O_CREAT | O_RDWR, 0644);
         if (shared_fd >= 0) {
             if (record_.total_size > 0) {
-                ftruncate(shared_fd, record_.total_size);
+                udm_ftruncate(shared_fd, record_.total_size);
             }
-        }
-
-        // Determine parallel worker count from settings (default 8)
-        int max_parallel = 8;
-        if (db_) {
-            auto s = db_->get_settings();
-            if (s.max_connections > 0) max_parallel = s.max_connections;
-        }
-        if (!supports_ranges_ || record_.total_size <= 0) {
-            max_parallel = 1;
         }
 
         size_t total_segs = 0;
@@ -929,16 +1020,23 @@ void DownloadTask::run() {
         int active_workers = std::min<int>(max_parallel, static_cast<int>(total_segs));
         if (active_workers < 1) active_workers = 1;
 
+        // Prefer wired Ethernet adapters when available so slower Wi-Fi does not bottleneck 100+ MB/s downloads
+        std::vector<NetworkAdapter> preferred_adapters;
+        for (const auto& ad : adapters_) {
+            if (ad.type == "ethernet") preferred_adapters.push_back(ad);
+        }
+        const auto& active_pool = preferred_adapters.empty() ? adapters_ : preferred_adapters;
+
         // Launch dynamic worker pool with dedicated per-worker network interface pinning
         worker_threads_.clear();
         for (int w = 0; w < active_workers; ++w) {
-            worker_threads_.emplace_back([this, w, shared_fd, &queue_mutex, &piece_queue]() {
+            worker_threads_.emplace_back([this, w, shared_fd, &queue_mutex, &piece_queue, active_pool]() {
                 CURL* persistent_curl = curl_easy_init();
                 if (!persistent_curl) return;
                 void* persistent_curl_ptr = persistent_curl;
 
                 // Dedicated interface for this worker to prevent connection teardowns across NICs
-                std::string worker_iface = (!adapters_.empty()) ? adapters_[w % adapters_.size()].name : "";
+                std::string worker_iface = (!active_pool.empty()) ? active_pool[w % active_pool.size()].name : "";
 
                 while (is_running_ && !is_paused_) {
                     if (fatal_auth_errors_.load() >= 2 && total_downloaded_.load() == 0) {
@@ -1251,9 +1349,9 @@ void DownloadTask::run() {
         // Flush and close shared destination file descriptor
         if (shared_fd >= 0) {
             if (record_.status == "completed") {
-                fsync(shared_fd);
+                udm_fsync(shared_fd);
             }
-            close(shared_fd);
+            udm_close(shared_fd);
             shared_fd = -1;
         }
 
@@ -1287,8 +1385,11 @@ void DownloadTask::run_ytdlp() {
     turbobond::AppSettings settings;
     if (db_) settings = db_->get_settings();
 
+    std::string managed_ytdlp = Updater::get_managed_bin_dir() + "/yt-dlp";
     std::string ytdlp_path = "";
-    if (!settings.ytdlp_path.empty() && access(settings.ytdlp_path.c_str(), X_OK) == 0) {
+    if (access(managed_ytdlp.c_str(), X_OK) == 0) {
+        ytdlp_path = managed_ytdlp;
+    } else if (!settings.ytdlp_path.empty() && access(settings.ytdlp_path.c_str(), X_OK) == 0) {
         ytdlp_path = settings.ytdlp_path;
     }
     if (ytdlp_path.empty()) {
@@ -1309,8 +1410,11 @@ void DownloadTask::run_ytdlp() {
         ytdlp_path = "/opt/homebrew/bin/yt-dlp";
     }
 
+    std::string managed_ffmpeg = Updater::get_managed_bin_dir() + "/ffmpeg";
     std::string ffmpeg_path = "";
-    if (!settings.ffmpeg_path.empty() && access(settings.ffmpeg_path.c_str(), X_OK) == 0) {
+    if (access(managed_ffmpeg.c_str(), X_OK) == 0) {
+        ffmpeg_path = managed_ffmpeg;
+    } else if (!settings.ffmpeg_path.empty() && access(settings.ffmpeg_path.c_str(), X_OK) == 0) {
         ffmpeg_path = settings.ffmpeg_path;
     }
     if (ffmpeg_path.empty()) {
@@ -1482,6 +1586,45 @@ void DownloadTask::run_ytdlp() {
         }
     }
 
+#ifdef _WIN32
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE hReadPipe = nullptr, hWritePipe = nullptr;
+    if (!CreatePipe(&hReadPipe, &hWritePipe, &sa, 0)) {
+        record_.status = "error";
+        if (db_) db_->update_progress(record_.id, 0, record_.total_size, 0, 0, "error");
+        is_running_ = false;
+        return;
+    }
+    SetHandleInformation(hReadPipe, HANDLE_FLAG_INHERIT, 0);
+
+    std::string cmdline;
+    for (size_t i = 0; i < args.size(); ++i) {
+        if (i > 0) cmdline += " ";
+        cmdline += "\"" + args[i] + "\"";
+    }
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdOutput = hWritePipe;
+    si.hStdError = hWritePipe;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessA(nullptr, cmdline.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(hReadPipe);
+        CloseHandle(hWritePipe);
+        record_.status = "error";
+        if (db_) db_->update_progress(record_.id, 0, record_.total_size, 0, 0, "error");
+        is_running_ = false;
+        return;
+    }
+    CloseHandle(hWritePipe);
+    ytdlp_pid_ = static_cast<int64_t>(pi.dwProcessId);
+    record_.status = "downloading";
+    int pipe_read_fd = _open_osfhandle(reinterpret_cast<intptr_t>(hReadPipe), _O_RDONLY | _O_TEXT);
+    FILE* stream = (pipe_read_fd >= 0) ? _fdopen(pipe_read_fd, "r") : nullptr;
+#else
     int pipe_fd[2];
     if (pipe(pipe_fd) < 0) {
         record_.status = "error";
@@ -1537,6 +1680,7 @@ void DownloadTask::run_ytdlp() {
     record_.status = "downloading";
 
     FILE* stream = fdopen(pipe_fd[0], "r");
+#endif
     if (stream) {
         char line[2048];
         int persist_counter = 0;
@@ -1546,7 +1690,7 @@ void DownloadTask::run_ytdlp() {
 
         while (fgets(line, sizeof(line), stream)) {
             if (is_paused_ || !is_running_) {
-                kill(pid, SIGTERM);
+                udm_kill_pid(ytdlp_pid_.load());
                 break;
             }
             std::string l(line);
@@ -1652,7 +1796,16 @@ void DownloadTask::run_ytdlp() {
     }
 
     int status = 0;
+#ifdef _WIN32
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD exit_code = 0;
+    GetExitCodeProcess(pi.hProcess, &exit_code);
+    status = static_cast<int>(exit_code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+#else
     waitpid(pid, &status, 0);
+#endif
     ytdlp_pid_ = 0;
 
     if (is_paused_) {
@@ -1766,7 +1919,7 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
     curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);   // Persistent TCP Keep-Alive
     curl_easy_setopt(curl, CURLOPT_TCP_KEEPIDLE, 30L);
     curl_easy_setopt(curl, CURLOPT_TCP_KEEPINTVL, 15L);
-    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2_0); // HTTP/2 Multiplexing
+    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1); // Independent TCP sockets avoid HTTP/2 per-connection flow-control throttling
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_UNRESTRICTED_AUTH, 1L);
     curl_easy_setopt(curl, CURLOPT_COOKIEFILE, "");

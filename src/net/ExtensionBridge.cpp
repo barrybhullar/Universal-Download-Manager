@@ -1,14 +1,101 @@
 #include "ExtensionBridge.hpp"
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+static inline void udm_close_socket(intptr_t s) { closesocket(static_cast<SOCKET>(s)); }
+#else
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <unistd.h>
+static inline void udm_close_socket(intptr_t s) { close(static_cast<int>(s)); }
+#endif
 #include <cstring>
 #include <iostream>
 #include <sstream>
 #include <filesystem>
 
 namespace turbobond {
+
+static std::string to_lower_ascii(std::string s) {
+    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+static std::string trim_ascii(const std::string& s) {
+    size_t start = 0;
+    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) ++start;
+    size_t end = s.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) --end;
+    return s.substr(start, end - start);
+}
+
+static std::string extract_header_val(const std::string& raw_headers, const std::string& header_name) {
+    std::string lower_headers = to_lower_ascii(raw_headers);
+    std::string needle = "\r\n" + to_lower_ascii(header_name) + ":";
+    size_t pos = lower_headers.find(needle);
+    if (pos == std::string::npos) return "";
+    size_t val_start = pos + needle.size();
+    size_t line_end = raw_headers.find("\r\n", val_start);
+    if (line_end == std::string::npos) line_end = raw_headers.size();
+    return trim_ascii(raw_headers.substr(val_start, line_end - val_start));
+}
+
+bool ExtensionBridge::is_allowed_origin(const std::string& origin) {
+    if (origin.empty()) return false;
+    std::string lower = to_lower_ascii(trim_ascii(origin));
+    if (lower.rfind("chrome-extension://", 0) == 0 && lower.size() > 19) return true;
+    if (lower.rfind("moz-extension://", 0) == 0 && lower.size() > 16) return true;
+    if (lower == "http://127.0.0.1" || lower.rfind("http://127.0.0.1:", 0) == 0) return true;
+    if (lower == "http://localhost" || lower.rfind("http://localhost:", 0) == 0) return true;
+    return false;
+}
+
+bool ExtensionBridge::is_allowed_url_scheme(const std::string& url) {
+    std::string lower = to_lower_ascii(trim_ascii(url));
+    return lower.rfind("http://", 0) == 0 ||
+           lower.rfind("https://", 0) == 0 ||
+           lower.rfind("magnet:", 0) == 0;
+}
+
+std::string ExtensionBridge::sanitize_destination_dir(const std::string& raw_dir) {
+    std::string trimmed = trim_ascii(raw_dir);
+    if (trimmed.empty()) return "";
+    if (trimmed.find("..") != std::string::npos) return "";
+    std::error_code ec;
+    std::filesystem::path p(trimmed);
+    if (!p.is_absolute()) return "";
+    std::filesystem::path canonical = std::filesystem::weakly_canonical(p, ec);
+    if (ec) return "";
+    std::string canon_str = canonical.string();
+#ifdef _WIN32
+    std::string lower_canon = to_lower_ascii(canon_str);
+    static const char* kWinProtected[] = {
+        "c:\\windows", "c:/windows", "c:\\program files", "c:/program files"
+    };
+    for (const char* prefix : kWinProtected) {
+        std::string pref(prefix);
+        if (lower_canon == pref || lower_canon.rfind(pref + "\\", 0) == 0 || lower_canon.rfind(pref + "/", 0) == 0) {
+            return "";
+        }
+    }
+#else
+    static const char* kProtectedPrefixes[] = {
+        "/System", "/Library", "/usr", "/bin", "/sbin", "/etc", "/private/etc", "/var/root"
+    };
+    for (const char* prefix : kProtectedPrefixes) {
+        std::string pref(prefix);
+        if (canon_str == pref || canon_str.rfind(pref + "/", 0) == 0) {
+            return "";
+        }
+    }
+#endif
+    return canon_str;
+}
 
 static std::string extract_json_val(const std::string& src, const std::string& key) {
     std::string needle = "\"" + key + "\"";
@@ -68,6 +155,21 @@ ExtensionBridge::~ExtensionBridge() {
 }
 
 bool ExtensionBridge::start() {
+#ifdef _WIN32
+    WSADATA wsa_data{};
+    if (WSAStartup(MAKEWORD(2, 2), &wsa_data) != 0) {
+        std::cerr << "[BRIDGE ERROR] WSAStartup failed" << std::endl;
+        return false;
+    }
+    SOCKET s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s == INVALID_SOCKET) {
+        std::cerr << "[BRIDGE ERROR] Cannot create socket" << std::endl;
+        return false;
+    }
+    server_fd_ = static_cast<intptr_t>(s);
+    const char opt = 1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+#else
     server_fd_ = socket(AF_INET, SOCK_STREAM, 0);
     if (server_fd_ < 0) {
         std::cerr << "[BRIDGE ERROR] Cannot create socket" << std::endl;
@@ -75,23 +177,24 @@ bool ExtensionBridge::start() {
     }
 
     int opt = 1;
-    setsockopt(server_fd_, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    setsockopt(static_cast<int>(server_fd_), SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+#endif
 
     struct sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = inet_addr("127.0.0.1"); // bind strictly to localhost for security
-    address.sin_port = htons(port_);
+    address.sin_port = htons(static_cast<uint16_t>(port_));
 
     if (bind(server_fd_, (struct sockaddr*)&address, sizeof(address)) < 0) {
         std::cerr << "[BRIDGE ERROR] Bind failed on port " << port_ << std::endl;
-        close(server_fd_);
+        udm_close_socket(server_fd_);
         server_fd_ = -1;
         return false;
     }
 
     if (listen(server_fd_, 10) < 0) {
         std::cerr << "[BRIDGE ERROR] Listen failed" << std::endl;
-        close(server_fd_);
+        udm_close_socket(server_fd_);
         server_fd_ = -1;
         return false;
     }
@@ -110,12 +213,15 @@ void ExtensionBridge::stop() {
     if (is_running_) {
         is_running_ = false;
         if (server_fd_ >= 0) {
-            close(server_fd_);
+            udm_close_socket(server_fd_);
             server_fd_ = -1;
         }
         if (server_thread_.joinable()) {
             server_thread_.join();
         }
+#ifdef _WIN32
+        WSACleanup();
+#endif
     }
 }
 
@@ -123,18 +229,18 @@ void ExtensionBridge::server_loop() {
     while (is_running_) {
         struct sockaddr_in client_addr{};
         socklen_t addr_len = sizeof(client_addr);
-        int client_fd = accept(server_fd_, (struct sockaddr*)&client_addr, &addr_len);
+        intptr_t client_fd = static_cast<intptr_t>(accept(server_fd_, (struct sockaddr*)&client_addr, &addr_len));
         if (client_fd < 0) {
             if (!is_running_) break;
             continue;
         }
 
         handle_client(client_fd);
-        close(client_fd);
+        udm_close_socket(client_fd);
     }
 }
 
-void ExtensionBridge::handle_client(int client_fd) {
+void ExtensionBridge::handle_client(intptr_t client_fd) {
     std::string request;
     char chunk[4096];
     size_t expected_total_len = 0;
@@ -142,9 +248,13 @@ void ExtensionBridge::handle_client(int client_fd) {
 
     // Read headers first, then full body if Content-Length specified
     while (true) {
-        ssize_t n = read(client_fd, chunk, sizeof(chunk));
+#ifdef _WIN32
+        int n = recv(static_cast<SOCKET>(client_fd), chunk, sizeof(chunk), 0);
+#else
+        ssize_t n = read(static_cast<int>(client_fd), chunk, sizeof(chunk));
+#endif
         if (n <= 0) break;
-        request.append(chunk, n);
+        request.append(chunk, static_cast<size_t>(n));
 
         if (!headers_parsed) {
             size_t header_end = request.find("\r\n\r\n");
@@ -176,19 +286,48 @@ void ExtensionBridge::handle_client(int client_fd) {
     std::string method, path, version;
     req_stream >> method >> path >> version;
 
+    size_t hdr_end = request.find("\r\n\r\n");
+    std::string raw_headers = (hdr_end != std::string::npos) ? request.substr(0, hdr_end) : request;
+    std::string origin = extract_header_val(raw_headers, "Origin");
+    bool has_origin = !origin.empty();
+    bool origin_allowed = has_origin && is_allowed_origin(origin);
+
     std::string response_body;
     std::string status_line = "HTTP/1.1 200 OK";
 
     // Handle CORS pre-flight
     if (method == "OPTIONS") {
-        std::string cors_res = 
-            "HTTP/1.1 204 No Content\r\n"
-            "Access-Control-Allow-Origin: *\r\n"
-            "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-            "Access-Control-Allow-Headers: Content-Type, X-Stream-EOF, X-Total-Size, Authorization, *\r\n"
-            "Access-Control-Allow-Private-Network: true\r\n"
-            "Content-Length: 0\r\n\r\n";
-        send(client_fd, cors_res.c_str(), cors_res.length(), 0);
+        if (has_origin && !origin_allowed) {
+            std::string forbid_res =
+                "HTTP/1.1 403 Forbidden\r\n"
+                "Content-Length: 0\r\n\r\n";
+            send(client_fd, forbid_res.c_str(), forbid_res.length(), 0);
+            return;
+        }
+        std::ostringstream cors_res;
+        cors_res << "HTTP/1.1 204 No Content\r\n";
+        if (origin_allowed) {
+            cors_res << "Access-Control-Allow-Origin: " << origin << "\r\n"
+                     << "Vary: Origin\r\n";
+        }
+        cors_res << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+                 << "Access-Control-Allow-Headers: Content-Type, X-Stream-EOF, X-Total-Size, Authorization\r\n"
+                 << "Access-Control-Allow-Private-Network: true\r\n"
+                 << "Content-Length: 0\r\n\r\n";
+        std::string cors_str = cors_res.str();
+        send(client_fd, cors_str.c_str(), cors_str.length(), 0);
+        return;
+    }
+
+    if (has_origin && !origin_allowed) {
+        std::string forbid_body = "{\"error\":\"Forbidden origin\"}";
+        std::ostringstream forbid_res;
+        forbid_res << "HTTP/1.1 403 Forbidden\r\n"
+                   << "Content-Type: application/json\r\n"
+                   << "Content-Length: " << forbid_body.length() << "\r\n\r\n"
+                   << forbid_body;
+        std::string forbid_str = forbid_res.str();
+        send(client_fd, forbid_str.c_str(), forbid_str.length(), 0);
         return;
     }
 
@@ -200,7 +339,7 @@ void ExtensionBridge::handle_client(int client_fd) {
              << "\"status\":\"ok\","
              << "\"app\":\"Universal Download Manager\","
              << "\"short_name\":\"UDM\","
-             << "\"version\":\"2.0\","
+             << "\"version\":\"2.2.9\","
              << "\"capture_file_types\":\"" << settings.capture_file_types << "\","
              << "\"bypassed_urls\":[";
         for (size_t i = 0; i < bypassed.size(); ++i) {
@@ -220,12 +359,12 @@ void ExtensionBridge::handle_client(int client_fd) {
         size_t body_pos = request.find("\r\n\r\n");
         std::string body = (body_pos != std::string::npos) ? request.substr(body_pos + 4) : "";
         std::string url = extract_json_val(body, "url");
-        if (!url.empty()) {
+        if (!url.empty() && is_allowed_url_scheme(url)) {
             orchestrator_->add_bypassed_url(url);
             response_body = "{\"success\":true}";
         } else {
             status_line = "HTTP/1.1 400 Bad Request";
-            response_body = "{\"error\":\"Missing url\"}";
+            response_body = "{\"error\":\"Missing or invalid url\"}";
         }
     } else if (path.rfind("/is-bypassed", 0) == 0 && method == "GET") {
         size_t q = path.find("url=");
@@ -313,13 +452,28 @@ void ExtensionBridge::handle_client(int client_fd) {
         std::string user_agent = extract_json_val(body, "userAgent");
         std::string referer = extract_json_val(body, "referer");
         if (referer.empty()) referer = page_url;
+        std::string raw_dest_dir = extract_json_val(body, "destination_dir");
+        std::string dest_dir;
+        bool invalid_dest_dir = false;
+        if (!raw_dest_dir.empty()) {
+            dest_dir = sanitize_destination_dir(raw_dest_dir);
+            if (dest_dir.empty()) {
+                invalid_dest_dir = true;
+            }
+        }
 
-        if (!url.empty()) {
-            if (orchestrator_->is_url_bypassed(url)) {
+        if (invalid_dest_dir) {
+            status_line = "HTTP/1.1 400 Bad Request";
+            response_body = "{\"error\":\"Invalid or protected destination_dir\"}";
+        } else if (!url.empty()) {
+            if (!is_allowed_url_scheme(url)) {
+                status_line = "HTTP/1.1 400 Bad Request";
+                response_body = "{\"error\":\"Unsupported or unsafe URL scheme\"}";
+            } else if (orchestrator_->is_url_bypassed(url)) {
                 std::cout << "[UDM Bridge] URL is bypassed by user request: " << url << ". Allowing native browser download." << std::endl;
                 response_body = "{\"success\":false,\"fallback_to_browser\":true,\"bypassed\":true}";
             } else {
-                std::string new_id = orchestrator_->add_download(url, filename, "", size_bytes, cookies, user_agent, referer);
+                std::string new_id = orchestrator_->add_download(url, filename, dest_dir, size_bytes, cookies, user_agent, referer);
                 auto task = orchestrator_->get_task(new_id);
                 if (task) {
                     if (stream_tunnel) {
@@ -361,7 +515,14 @@ void ExtensionBridge::handle_client(int client_fd) {
         }
         bool is_eof = (eof_str == "1" || eof_str == "true");
         bool is_error = (error_str == "1" || error_str == "true");
-        int64_t total_size = total_str.empty() ? -1 : std::stoll(total_str);
+        int64_t total_size = -1;
+        if (!total_str.empty()) {
+            try {
+                total_size = std::stoll(total_str);
+            } catch (...) {
+                total_size = -1;
+            }
+        }
 
         if (is_error && !id.empty() && orchestrator_) {
             auto task = orchestrator_->get_task(id);
@@ -423,16 +584,23 @@ void ExtensionBridge::handle_client(int client_fd) {
 
     std::ostringstream http_res;
     http_res << status_line << "\r\n"
-             << "Content-Type: application/json\r\n"
-             << "Access-Control-Allow-Origin: *\r\n"
-             << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+             << "Content-Type: application/json\r\n";
+    if (origin_allowed) {
+        http_res << "Access-Control-Allow-Origin: " << origin << "\r\n"
+                 << "Vary: Origin\r\n";
+    }
+    http_res << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
              << "Access-Control-Allow-Headers: Content-Type\r\n"
              << "Access-Control-Allow-Private-Network: true\r\n"
              << "Content-Length: " << response_body.length() << "\r\n\r\n"
              << response_body;
 
     std::string res_str = http_res.str();
-    send(client_fd, res_str.c_str(), res_str.length(), 0);
+#ifdef _WIN32
+    send(static_cast<SOCKET>(client_fd), res_str.c_str(), static_cast<int>(res_str.length()), 0);
+#else
+    send(static_cast<int>(client_fd), res_str.c_str(), res_str.length(), 0);
+#endif
 }
 
 } // namespace turbobond

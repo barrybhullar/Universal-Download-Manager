@@ -13,6 +13,8 @@
 #include "../src/core/DownloadTask.hpp"
 #include "../src/core/TorrentEngine.hpp"
 #include "../src/core/Orchestrator.hpp"
+#include "../src/net/ExtensionBridge.hpp"
+#include "../src/core/Updater.hpp"
 
 namespace fs = std::filesystem;
 using namespace turbobond;
@@ -260,6 +262,60 @@ void test_streaming_configuration() {
     std::cout << "[PASS] Streaming configuration & persistence verified!\n" << std::endl;
 }
 
+// Section 6: ExtensionBridge Security & Input Validation
+void test_extension_bridge_security() {
+    std::cout << "[TEST 6/6] Testing ExtensionBridge CORS, URL scheme & path traversal..." << std::endl;
+
+    // 1. CORS origin allowlist
+    assert(ExtensionBridge::is_allowed_origin("chrome-extension://abcdefghijklmnop") == true);
+    assert(ExtensionBridge::is_allowed_origin("moz-extension://1234-5678") == true);
+    assert(ExtensionBridge::is_allowed_origin("http://127.0.0.1:41785") == true);
+    assert(ExtensionBridge::is_allowed_origin("http://localhost:3000") == true);
+    assert(ExtensionBridge::is_allowed_origin("https://evil.example.com") == false);
+    assert(ExtensionBridge::is_allowed_origin("http://evil.com") == false);
+    assert(ExtensionBridge::is_allowed_origin("null") == false);
+    assert(ExtensionBridge::is_allowed_origin("") == false);
+
+    // 2. URL scheme validation
+    assert(ExtensionBridge::is_allowed_url_scheme("https://example.com/file.zip") == true);
+    assert(ExtensionBridge::is_allowed_url_scheme("http://example.com/file.zip") == true);
+    assert(ExtensionBridge::is_allowed_url_scheme("magnet:?xt=urn:btih:12345") == true);
+    assert(ExtensionBridge::is_allowed_url_scheme("file:///etc/passwd") == false);
+    assert(ExtensionBridge::is_allowed_url_scheme("javascript:alert(1)") == false);
+    assert(ExtensionBridge::is_allowed_url_scheme("data:text/plain;base64,SGVsbG8=") == false);
+
+    // 3. Path traversal & protected directory sanitization
+    assert(ExtensionBridge::sanitize_destination_dir("/tmp/udm_safe_dir") == "/tmp/udm_safe_dir" ||
+           ExtensionBridge::sanitize_destination_dir("/tmp/udm_safe_dir") == "/private/tmp/udm_safe_dir");
+    assert(ExtensionBridge::sanitize_destination_dir("/tmp/../etc") == "");
+    assert(ExtensionBridge::sanitize_destination_dir("relative/path") == "");
+    assert(ExtensionBridge::sanitize_destination_dir("/System/Library") == "");
+    assert(ExtensionBridge::sanitize_destination_dir("/Library/Application Support") == "");
+    assert(ExtensionBridge::sanitize_destination_dir("/usr/local/bin") == "");
+    assert(ExtensionBridge::sanitize_destination_dir("/etc") == "");
+
+    std::cout << "[PASS] ExtensionBridge security & input validation verified!\n" << std::endl;
+}
+
+// Section 7: Zero-Server Auto-Updater semver & checksum parser
+void test_updater_logic() {
+    std::cout << "[TEST 7/7] Testing Updater semver comparison & SHA-256 parser..." << std::endl;
+    assert(Updater::compare_versions("2.1.1", "2.2.0") < 0);
+    assert(Updater::compare_versions("v2.2.0", "2.2.0") == 0);
+    assert(Updater::compare_versions("2.3.0", "2.2.9") > 0);
+    assert(Updater::compare_versions("2.2.0", "2.2.1") < 0);
+
+    std::string sample_sums =
+        "b949c1cd0d43cfce486edbb8b349d2eb39df0418497c4342f6acab02a681703f  UniversalDownloaderManager.dmg\n"
+        "cd1c200dda7e1a9415f341f538cfc6cb16a074dbf924c5b02631ec31763ff64b  udm-extension.zip\n";
+    assert(Updater::parse_sha256_for_file(sample_sums, "UniversalDownloaderManager.dmg") ==
+           "b949c1cd0d43cfce486edbb8b349d2eb39df0418497c4342f6acab02a681703f");
+    assert(Updater::parse_sha256_for_file(sample_sums, "udm-extension.zip") ==
+           "cd1c200dda7e1a9415f341f538cfc6cb16a074dbf924c5b02631ec31763ff64b");
+    assert(Updater::parse_sha256_for_file(sample_sums, "missing.exe") == "");
+    std::cout << "[PASS] Updater semver & SHA-256 parser verified!\n" << std::endl;
+}
+
 int main() {
     std::cout << "===================================================\n";
     std::cout << "  UDM INDEPENDENT AUDIT & REGRESSION TEST SUITE    \n";
@@ -269,8 +325,10 @@ int main() {
     test_torrent_malformed_and_resume();
     test_interface_validation();
     test_streaming_configuration();
+    test_extension_bridge_security();
+    test_updater_logic();
     std::cout << "===================================================\n";
-    std::cout << "  ALL AUDIT & REGRESSION SUITES PASSED! [5/5]      \n";
+    std::cout << "  ALL AUDIT & REGRESSION SUITES PASSED! [7/7]      \n";
     std::cout << "===================================================\n";
     return 0;
 }
