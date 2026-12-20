@@ -25,7 +25,10 @@ jobs:
       - name: Cache vcpkg packages
         uses: actions/cache@v4
         with:
-          path: vcpkg_installed
+          path: |
+            vcpkg_installed
+            build/vcpkg_installed
+            ~/AppData/Local/vcpkg/archives
           key: ${{ runner.os }}-vcpkg-${{ hashFiles('vcpkg.json') }}
 
       - name: Install dependencies via vcpkg
@@ -47,7 +50,7 @@ jobs:
       - name: Run Unit & Audit Test Suites
         shell: pwsh
         run: |
-          $env:PATH = "$(Resolve-Path build);$(Resolve-Path vcpkg_installed\x64-windows\bin);$env:PATH"
+          $env:PATH = "$(Resolve-Path build);$(Resolve-Path build\vcpkg_installed\x64-windows\bin);$(Resolve-Path vcpkg_installed\x64-windows\bin -ErrorAction SilentlyContinue);$env:PATH"
           .\build\test_suite.exe
           .\build\test_audit_suite.exe
 
@@ -58,6 +61,9 @@ jobs:
           Copy-Item build\UDM.exe dist_stage\
           Copy-Item build\udm_native_host.exe dist_stage\
           Copy-Item build\*.dll dist_stage\ -ErrorAction SilentlyContinue
+          if (Test-Path build\vcpkg_installed\x64-windows\bin) {
+            Copy-Item build\vcpkg_installed\x64-windows\bin\*.dll dist_stage\ -ErrorAction SilentlyContinue
+          }
           if (Test-Path vcpkg_installed\x64-windows\bin) {
             Copy-Item vcpkg_installed\x64-windows\bin\*.dll dist_stage\ -ErrorAction SilentlyContinue
           }

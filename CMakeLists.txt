@@ -40,13 +40,8 @@ if(WIN32)
         _CRT_SECURE_NO_WARNINGS
         NOMINMAX
         WIN32_LEAN_AND_MEAN
-        TORRENT_LINKING_SHARED
         BOOST_ASIO_NO_DEPRECATED
         BOOST_SYSTEM_USE_UTF8
-        TORRENT_ABI_VERSION=2
-        TORRENT_USE_OPENSSL
-        TORRENT_USE_LIBCRYPTO
-        TORRENT_SSL_PEERS
     )
     target_link_libraries(udm_core PUBLIC ws2_32 iphlpapi shell32 advapi32)
 
