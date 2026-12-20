@@ -14,9 +14,13 @@
 namespace fs = std::filesystem;
 using namespace turbobond;
 
+static std::string tmp_path(const std::string& name) {
+    return (fs::temp_directory_path() / name).string();
+}
+
 void test_database() {
     std::cout << "[TEST] Running Database Unit Tests..." << std::endl;
-    std::string test_db = "/tmp/udm_test_db.sqlite";
+    std::string test_db = tmp_path("udm_test_db.sqlite");
     if (fs::exists(test_db)) fs::remove(test_db);
 
     Database db(test_db);
@@ -25,7 +29,7 @@ void test_database() {
     DownloadRecord rec;
     rec.id = "test_dl_001";
     rec.source_url = "https://speed.cloudflare.com/__down?bytes=1048576";
-    rec.destination_dir = "/tmp";
+    rec.destination_dir = fs::temp_directory_path().string();
     rec.filename = "test_1mb.bin";
     rec.total_size = 1048576;
     rec.downloaded_size = 0;
@@ -84,17 +88,19 @@ void test_network_adapters() {
 
 void test_torrent_engine() {
     std::cout << "[TEST] Running Torrent Engine Unit Tests..." << std::endl;
-    std::string test_resume = "/tmp/udm_test_resume";
+    std::string test_resume = tmp_path("udm_test_resume");
     fs::create_directories(test_resume);
 
-    auto db = std::make_shared<Database>("/tmp/udm_test_torrent_db.sqlite");
+    std::string torrent_db = tmp_path("udm_test_torrent_db.sqlite");
+    if (fs::exists(torrent_db)) fs::remove(torrent_db);
+    auto db = std::make_shared<Database>(torrent_db);
     db->init();
 
     TorrentEngine engine(db, test_resume);
     assert(engine.init() == true);
 
     std::string test_magnet = "magnet:?xt=urn:btih:3b10b050b104bb7694579020a333e66e2299702b&dn=ubuntu-24.04-desktop-amd64.iso";
-    std::string dl_id = engine.add_magnet(test_magnet, "/tmp");
+    std::string dl_id = engine.add_magnet(test_magnet, fs::temp_directory_path().string());
     assert(!dl_id.empty());
     assert(engine.has_torrent(dl_id) == true);
 
@@ -114,13 +120,13 @@ void test_torrent_engine() {
 
     engine.stop();
     fs::remove_all(test_resume);
-    fs::remove("/tmp/udm_test_torrent_db.sqlite");
+    fs::remove(torrent_db);
     std::cout << "[PASS] Torrent Engine Tests Passed!\n" << std::endl;
 }
 
 void test_orchestrator() {
     std::cout << "[TEST] Running Orchestrator & Routing Tests..." << std::endl;
-    std::string orch_db = "/tmp/udm_test_orch.sqlite";
+    std::string orch_db = tmp_path("udm_test_orch.sqlite");
     if (fs::exists(orch_db)) fs::remove(orch_db);
 
     Orchestrator orch(orch_db);
@@ -137,7 +143,7 @@ void test_orchestrator() {
 
     // Magnet addition via Orchestrator
     std::string magnet = "magnet:?xt=urn:btih:3b10b050b104bb7694579020a333e66e2299702b&dn=test";
-    std::string tid = orch.add_download(magnet, "", "/tmp");
+    std::string tid = orch.add_download(magnet, "", fs::temp_directory_path().string());
     assert(!tid.empty());
     assert(orch.is_torrent(tid) == true);
 

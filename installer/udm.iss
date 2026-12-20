@@ -5,7 +5,7 @@ AppPublisher=SirraDudes
 AppPublisherURL=https://github.com/barrybhullar/Universal-Download-Manager
 DefaultDirName={autopf}\Universal Download Manager
 DefaultGroupName=Universal Download Manager
-OutputDir=dist
+OutputDir=..\dist
 OutputBaseFilename=UDM-Setup-x64
 Compression=lzma2
 SolidCompression=yes
@@ -14,7 +14,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
 
 [Files]
-Source: "dist_stage\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist_stage\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\Universal Download Manager"; Filename: "{app}\UDM.exe"

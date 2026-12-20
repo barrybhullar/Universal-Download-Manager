@@ -107,8 +107,11 @@ std::string TorrentEngine::add_magnet(const std::string& magnet_uri, const std::
     std::string id = custom_id.empty() ? generate_random_id() : custom_id;
     std::string hash_str = info_hash_to_hex(atp.info_hashes);
 
-    fs::create_directories(save_dir);
-    atp.save_path = save_dir;
+    std::error_code dir_ec;
+    std::string abs_save_dir = fs::weakly_canonical(fs::absolute(save_dir, dir_ec), dir_ec).string();
+    if (abs_save_dir.empty()) abs_save_dir = fs::temp_directory_path(dir_ec).string();
+    fs::create_directories(abs_save_dir, dir_ec);
+    atp.save_path = abs_save_dir;
 
     std::string resume_file = get_resume_path(id);
     if (fs::exists(resume_file)) {
@@ -130,7 +133,13 @@ std::string TorrentEngine::add_magnet(const std::string& magnet_uri, const std::
         } catch (...) {}
     }
 
-    lt::torrent_handle handle = session_->add_torrent(atp);
+    lt::torrent_handle handle;
+    try {
+        handle = session_->add_torrent(atp);
+    } catch (const std::exception& e) {
+        std::cerr << "[TorrentEngine] add_torrent error: " << e.what() << std::endl;
+        return "";
+    }
 
     DownloadRecord rec;
     rec.id = id;
@@ -178,8 +187,11 @@ std::string TorrentEngine::add_torrent_file(const std::string& torrent_path, con
     std::string id = custom_id.empty() ? generate_random_id() : custom_id;
     std::string hash_str = info_hash_to_hex(atp.info_hashes);
 
-    fs::create_directories(save_dir);
-    atp.save_path = save_dir;
+    std::error_code dir_ec;
+    std::string abs_save_dir = fs::weakly_canonical(fs::absolute(save_dir, dir_ec), dir_ec).string();
+    if (abs_save_dir.empty()) abs_save_dir = fs::temp_directory_path(dir_ec).string();
+    fs::create_directories(abs_save_dir, dir_ec);
+    atp.save_path = abs_save_dir;
 
     std::string resume_file = get_resume_path(id);
     if (fs::exists(resume_file)) {
@@ -201,7 +213,13 @@ std::string TorrentEngine::add_torrent_file(const std::string& torrent_path, con
         } catch (...) {}
     }
 
-    lt::torrent_handle handle = session_->add_torrent(atp);
+    lt::torrent_handle handle;
+    try {
+        handle = session_->add_torrent(atp);
+    } catch (const std::exception& e) {
+        std::cerr << "[TorrentEngine] add_torrent error: " << e.what() << std::endl;
+        return "";
+    }
 
     DownloadRecord rec;
     rec.id = id;
