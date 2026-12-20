@@ -6,8 +6,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(CURL REQUIRED)
 find_package(OpenSSL REQUIRED)
-find_package(SQLite3 REQUIRED)
-find_package(LibtorrentRasterbar REQUIRED)
+find_package(unofficial-sqlite3 CONFIG QUIET)
+if(NOT unofficial-sqlite3_FOUND)
+    find_package(SQLite3 REQUIRED)
+endif()
+find_package(LibtorrentRasterbar CONFIG REQUIRED)
 
 set(UDM_CORE_SOURCES
     src/storage/Database.cpp
@@ -25,7 +28,7 @@ target_link_libraries(udm_core PUBLIC
     CURL::libcurl
     OpenSSL::SSL
     OpenSSL::Crypto
-    SQLite::SQLite3
+    $<IF:$<BOOL:${unofficial-sqlite3_FOUND}>,unofficial::sqlite3::sqlite3,SQLite::SQLite3>
     LibtorrentRasterbar::torrent-rasterbar
 )
 
