@@ -28,6 +28,7 @@
 #include "../core/Orchestrator.hpp"
 #include "../core/Updater.hpp"
 #include "../net/ExtensionBridge.hpp"
+#include <curl/curl.h>
 
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "shell32.lib")
@@ -65,8 +66,9 @@ constexpr int IDC_BTN_DELETE = 115;
 constexpr int IDC_BTN_DELETE_COMP = 116;
 constexpr int IDC_BTN_OPEN_FOLDER = 117;
 constexpr int IDC_BTN_OPTIONS = 118;
-constexpr int IDC_BTN_AUTOSTART = 119;
-constexpr int IDC_BTN_UPDATE = 120;
+constexpr int IDC_BTN_EXTENSION = 119;
+constexpr int IDC_BTN_AUTOSTART = 120;
+constexpr int IDC_BTN_UPDATE = 121;
 
 // Tray & Context Menu IDs
 constexpr int IDM_TRAY_SHOW = 201;
@@ -91,6 +93,7 @@ constexpr int IDC_POP_CANCEL = 402;
 constexpr int IDC_POP_OPEN_FOLDER = 403;
 
 // Options dialog controls
+constexpr int IDC_OPT_TAB = 500;
 constexpr int IDC_OPT_DIR = 501;
 constexpr int IDC_OPT_BROWSE = 502;
 constexpr int IDC_OPT_MAXCONN = 503;
@@ -103,6 +106,14 @@ constexpr int IDC_OPT_QUALITY = 509;
 constexpr int IDC_OPT_CHECKUPD = 510;
 constexpr int IDC_OPT_SAVE = 511;
 constexpr int IDC_OPT_CANCEL = 512;
+constexpr int IDC_OPT_GETEXT = 513;
+constexpr int IDC_OPT_FILETYPES = 514;
+constexpr int IDC_OPT_RESETTYPES = 515;
+constexpr int IDC_OPT_COOKIES = 516;
+constexpr int IDC_OPT_DOMAINS = 517;
+constexpr int IDC_OPT_RESETSITES = 518;
+constexpr int IDC_OPT_YTDLP = 519;
+constexpr int IDC_OPT_FFMPEG = 520;
 
 // Confirmation dialog controls
 constexpr int IDC_CONF_FN = 601;
@@ -199,6 +210,7 @@ ToolbarBtnSpec g_toolbarSpecs[] = {
     { IDC_BTN_DELETE_COMP, L"Delete Comp.", RGB(225, 55, 65) },
     { IDC_BTN_OPEN_FOLDER, L"Open Folder",  RGB(40, 130, 240) },
     { IDC_BTN_OPTIONS,     L"Options",      RGB(125, 95, 225) },
+    { IDC_BTN_EXTENSION,   L"Extension",    RGB(38, 140, 242) },
     { IDC_BTN_AUTOSTART,   L"Auto: ON",     RGB(40, 185, 85) },
     { IDC_BTN_UPDATE,      L"Updates",      RGB(40, 130, 240) }
 };
@@ -397,6 +409,14 @@ void draw_toolbar_vector_icon(Gdiplus::Graphics& g, int id, float cx, float cy, 
                 g.DrawLine(&pen, cx + cosf(rad) * 5.2f, cy + sinf(rad) * 5.2f,
                            cx + cosf(rad) * 7.8f, cy + sinf(rad) * 7.8f);
             }
+            break;
+        }
+        case IDC_BTN_EXTENSION: {
+            // Puzzle piece / browser extension icon
+            Gdiplus::RectF r(cx - 6.0f, cy - 5.0f, 11.0f, 11.0f);
+            draw_round_rect(g, r, 2.0f, nullptr, &pen);
+            g.FillEllipse(&br, cx - 2.2f, cy - 8.2f, 4.4f, 4.4f);
+            g.FillEllipse(&br, cx + 3.2f, cy - 1.7f, 4.4f, 4.4f);
             break;
         }
         case IDC_BTN_AUTOSTART: {
@@ -724,78 +744,295 @@ void open_popout_window(const std::string& dlId) {
     update_popout_window(g_popouts[dlId]);
 }
 
-// Options / Settings Window
+// Browser Extension setup (copies bundled extension\ or downloads udm-extension.zip from GitHub Releases)
+void on_download_extension_clicked(HWND parent) {
+    std::thread([parent]() {
+        wchar_t userProfile[MAX_PATH] = {0};
+        DWORD upLen = GetEnvironmentVariableW(L"USERPROFILE", userProfile, MAX_PATH);
+        std::filesystem::path baseDir = (upLen > 0)
+            ? std::filesystem::path(userProfile) / L"Downloads" / L"UDM Downloads"
+            : std::filesystem::temp_directory_path();
+        std::filesystem::path extDir = baseDir / L"Extension";
+        std::filesystem::path manifestPath = extDir / L"manifest.json";
+
+        std::error_code ec;
+        std::filesystem::create_directories(extDir, ec);
+
+        // 1. Check if bundled extension\ exists next to UDM.exe
+        if (!std::filesystem::exists(manifestPath, ec)) {
+            wchar_t exePath[MAX_PATH] = {0};
+            GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+            std::filesystem::path bundled = std::filesystem::path(exePath).parent_path() / L"extension";
+            if (std::filesystem::exists(bundled / L"manifest.json", ec)) {
+                std::filesystem::copy(bundled, extDir,
+                    std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, ec);
+            }
+        }
+
+        // 2. Otherwise download udm-extension.zip from GitHub Releases and extract
+        if (!std::filesystem::exists(manifestPath, ec)) {
+            std::filesystem::path zipPath = std::filesystem::temp_directory_path() / L"udm-extension.zip";
+            std::string zipUtf8 = wide_to_utf8(zipPath.wstring());
+            FILE* fp = _wfopen(zipPath.c_str(), L"wb");
+            bool downloaded = false;
+            if (fp) {
+                CURL* curl = curl_easy_init();
+                if (curl) {
+                    const char* url = "https://github.com/barrybhullar/Universal-Download-Manager/releases/latest/download/udm-extension.zip";
+                    curl_easy_setopt(curl, CURLOPT_URL, url);
+                    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+                    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
+                    curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
+                    curl_easy_setopt(curl, CURLOPT_USERAGENT, "UDM-Windows/2.2.9");
+                    curl_easy_setopt(curl, CURLOPT_WRITEDATA, fp);
+                    CURLcode res = curl_easy_perform(curl);
+                    long code = 0;
+                    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+                    curl_easy_cleanup(curl);
+                    downloaded = (res == CURLE_OK && code >= 200 && code < 400);
+                }
+                fclose(fp);
+            }
+
+            if (downloaded) {
+                std::wstring psCmd = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \"Expand-Archive -Path '"
+                    + zipPath.wstring() + L"' -DestinationPath '" + extDir.wstring() + L"' -Force\"";
+                STARTUPINFOW si{};
+                si.cb = sizeof(si);
+                si.dwFlags = STARTF_USESHOWWINDOW;
+                si.wShowWindow = SW_HIDE;
+                PROCESS_INFORMATION pi{};
+                std::vector<wchar_t> cmdBuf(psCmd.begin(), psCmd.end());
+                cmdBuf.push_back(L'\0');
+                if (CreateProcessW(nullptr, cmdBuf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+                    WaitForSingleObject(pi.hProcess, 30000);
+                    CloseHandle(pi.hProcess);
+                    CloseHandle(pi.hThread);
+                }
+                std::filesystem::remove(zipPath, ec);
+            }
+        }
+
+        if (std::filesystem::exists(manifestPath, ec)) {
+            ShellExecuteW(nullptr, L"open", extDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            std::wstring msg = L"Browser Extension folder is ready:\n" + extDir.wstring() +
+                L"\n\nChrome / Brave / Edge:\n"
+                L"1. Open chrome://extensions (or edge://extensions)\n"
+                L"2. Enable 'Developer mode' (top-right)\n"
+                L"3. Click 'Load unpacked' and select the Extension folder.\n\n"
+                L"Firefox:\n"
+                L"1. Open about:debugging#/runtime/this-firefox\n"
+                L"2. Click 'Load Temporary Add-on...' and select manifest.json.";
+            MessageBoxW(parent, msg.c_str(), L"UDM Browser Extension Ready", MB_OK | MB_ICONINFORMATION);
+        } else {
+            ShellExecuteW(nullptr, L"open", L"https://github.com/barrybhullar/Universal-Download-Manager/releases/latest", nullptr, nullptr, SW_SHOWNORMAL);
+            MessageBoxW(parent,
+                L"Could not download udm-extension.zip automatically.\nOpened GitHub Releases in your browser so you can download it manually.",
+                L"UDM Browser Extension", MB_OK | MB_ICONWARNING);
+        }
+    }).detach();
+}
+
+// Options / Preferences Window (6-tab parity with macOS PreferencesWindow)
 void show_options_dialog(HWND parent) {
     if (!g_orchestrator) return;
+    struct OptionsDlgState {
+        HWND tabCtrl = nullptr;
+        std::vector<HWND> tabs[6];
+        int activeTab = 0;
+    };
+
     static bool reg = false;
     if (!reg) {
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+            auto* st = reinterpret_cast<OptionsDlgState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+            auto switchTab = [&](int idx) {
+                if (!st || idx < 0 || idx >= 6) return;
+                st->activeTab = idx;
+                for (int t = 0; t < 6; ++t) {
+                    int cmd = (t == idx) ? SW_SHOW : SW_HIDE;
+                    for (HWND h : st->tabs[t]) ShowWindow(h, cmd);
+                }
+            };
+
             switch (msg) {
                 case WM_CREATE: {
+                    st = new OptionsDlgState();
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
                     auto s = g_orchestrator->get_settings();
-                    auto mkLbl = [&](const wchar_t* text, int x, int y, int w) {
-                        HWND h = CreateWindowW(L"STATIC", text, WS_CHILD | WS_VISIBLE, x, y, w, 20, hwnd, nullptr, nullptr, nullptr);
-                        if (g_fontRegular) SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontRegular), TRUE);
-                    };
-                    mkLbl(L"Default Download Folder:", 18, 18, 170);
-                    HWND dirEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", utf8_to_wide(s.default_download_dir).c_str(),
-                                                   WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 195, 16, 250, 24,
-                                                   hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_DIR)), nullptr, nullptr);
-                    HWND brBtn = CreateWindowW(L"BUTTON", L"Browse...", WS_CHILD | WS_VISIBLE, 452, 15, 76, 26,
-                                               hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_BROWSE)), nullptr, nullptr);
 
-                    mkLbl(L"Max Connections:", 18, 54, 170);
-                    HWND connCombo = CreateWindowW(L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST,
-                                                   195, 50, 120, 160, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_MAXCONN)), nullptr, nullptr);
+                    st->tabCtrl = CreateWindowExW(0, WC_TABCONTROLW, L"",
+                        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+                        12, 10, 616, 368, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_TAB)), nullptr, nullptr);
+                    if (g_fontRegular) SendMessageW(st->tabCtrl, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontRegular), TRUE);
+
+                    const wchar_t* tabNames[6] = {
+                        L"General", L"Connection & Bonding", L"Save To",
+                        L"Downloads", L"File Types", L"Streaming & Sites"
+                    };
+                    for (int i = 0; i < 6; ++i) {
+                        TCITEMW tie{};
+                        tie.mask = TCIF_TEXT;
+                        tie.pszText = const_cast<wchar_t*>(tabNames[i]);
+                        TabCtrl_InsertItem(st->tabCtrl, i, &tie);
+                    }
+
+                    auto addCtrl = [&](int tab, HWND h) {
+                        if (g_fontRegular) SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontRegular), TRUE);
+                        st->tabs[tab].push_back(h);
+                        return h;
+                    };
+                    auto mkLbl = [&](int tab, const wchar_t* text, int x, int y, int w, int h = 20) {
+                        return addCtrl(tab, CreateWindowW(L"STATIC", text, WS_CHILD, x, y, w, h, hwnd, nullptr, nullptr, nullptr));
+                    };
+                    auto mkChk = [&](int tab, int id, const wchar_t* text, int x, int y, int w, bool checked) {
+                        HWND c = addCtrl(tab, CreateWindowW(L"BUTTON", text, WS_CHILD | BS_AUTOCHECKBOX,
+                            x, y, w, 22, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(id)), nullptr, nullptr));
+                        SendMessageW(c, BM_SETCHECK, checked ? BST_CHECKED : BST_UNCHECKED, 0);
+                        return c;
+                    };
+
+                    // --- Tab 0: General ---
+                    mkLbl(0, L"Default Download Folder:", 28, 52, 175);
+                    addCtrl(0, CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", utf8_to_wide(s.default_download_dir).c_str(),
+                        WS_CHILD | ES_AUTOHSCROLL, 205, 49, 315, 24, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_DIR)), nullptr, nullptr));
+                    addCtrl(0, CreateWindowW(L"BUTTON", L"Browse...", WS_CHILD, 528, 48, 82, 26,
+                        hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_BROWSE)), nullptr, nullptr));
+
+                    mkChk(0, IDC_OPT_AUTOSTART, L"Auto-Start Downloads without confirmation dialog", 28, 90, 520, s.auto_start_downloads);
+
+                    mkLbl(0, L"Browser Integration:", 28, 134, 175);
+                    addCtrl(0, CreateWindowW(L"BUTTON", L"Download / Setup Browser Extension", WS_CHILD,
+                        205, 130, 250, 28, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_GETEXT)), nullptr, nullptr));
+                    mkLbl(0, L"Installs the UDM Chrome/Brave/Edge/Firefox extension into Downloads\\UDM Downloads\\Extension.",
+                        205, 164, 405, 34);
+
+                    mkLbl(0, L"Software Updates:", 28, 214, 175);
+                    addCtrl(0, CreateWindowW(L"BUTTON", L"Check for Updates", WS_CHILD,
+                        205, 210, 150, 28, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_CHECKUPD)), nullptr, nullptr));
+                    std::wstring verTxt = L"Current version: v" + utf8_to_wide(turbobond::Updater::kCurrentVersion);
+                    mkLbl(0, verTxt.c_str(), 365, 215, 240);
+
+                    // --- Tab 1: Connection & Bonding ---
+                    mkLbl(1, L"Max Concurrent Connections:", 28, 52, 185);
+                    HWND connCombo = addCtrl(1, CreateWindowW(L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST,
+                        215, 48, 130, 160, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_MAXCONN)), nullptr, nullptr));
                     const wchar_t* connOpts[] = { L"Auto", L"4", L"8", L"16", L"32" };
                     for (const auto* o : connOpts) SendMessageW(connCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(o));
                     int connSel = (s.max_connections == 4) ? 1 : (s.max_connections == 8) ? 2 : (s.max_connections == 16) ? 3 : (s.max_connections == 32) ? 4 : 0;
                     SendMessageW(connCombo, CB_SETCURSEL, connSel, 0);
 
-                    auto mkChk = [&](int id, const wchar_t* text, int y, bool checked) {
-                        HWND c = CreateWindowW(L"BUTTON", text, WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-                                               18, y, 480, 22, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(id)), nullptr, nullptr);
-                        if (g_fontRegular) SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontRegular), TRUE);
-                        SendMessageW(c, BM_SETCHECK, checked ? BST_CHECKED : BST_UNCHECKED, 0);
-                    };
-                    mkChk(IDC_OPT_AUTOSTART,   L"Auto-Start Downloads without confirmation dialog", 90, s.auto_start_downloads);
-                    mkChk(IDC_OPT_AUTOSUGGEST, L"Automatically organize downloads into category subfolders", 118, s.auto_suggest_folder);
-                    mkChk(IDC_OPT_AUTORETRY,   L"Automatically retry failed segments", 146, s.auto_retry_failed);
-                    mkChk(IDC_OPT_AUTOREMOVE,  L"Remove completed items from list automatically", 174, s.auto_remove_completed);
+                    mkLbl(1, L"Active Network Interfaces (Multi-NIC Bonding):", 28, 92, 360);
+                    auto adapters = g_orchestrator->get_adapters();
+                    std::wostringstream nicBuf;
+                    if (adapters.empty()) {
+                        nicBuf << L"No active network interfaces detected (using system default route).";
+                    } else {
+                        for (const auto& a : adapters) {
+                            nicBuf << utf8_to_wide(a.name) << L"  [" << utf8_to_wide(a.type) << L"]  "
+                                   << utf8_to_wide(a.ip.empty() ? "No IP" : a.ip)
+                                   << (a.is_up ? L"  (UP)\r\n" : L"  (DOWN)\r\n");
+                        }
+                    }
+                    addCtrl(1, CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", nicBuf.str().c_str(),
+                        WS_CHILD | ES_MULTILINE | ES_READONLY | WS_VSCROLL,
+                        28, 118, 582, 220, hwnd, nullptr, nullptr, nullptr));
 
-                    mkLbl(L"Streaming Extraction:", 18, 212, 170);
-                    HWND methCombo = CreateWindowW(L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST,
-                                                   195, 208, 140, 120, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_METHOD)), nullptr, nullptr);
+                    // --- Tab 2: Save To ---
+                    mkChk(2, IDC_OPT_AUTOSUGGEST, L"Automatically organize downloads into category subfolders", 28, 52, 540, s.auto_suggest_folder);
+                    mkLbl(2, L"When enabled, files are sorted into subfolders inside your Default Download Folder:\r\n"
+                             L"  - Compressed\\ (zip, rar, 7z, tar, gz)\r\n"
+                             L"  - Documents\\ (pdf, doc, docx, xls, ppt)\r\n"
+                             L"  - Audio\\ (mp3, wav, flac, aac)\r\n"
+                             L"  - Programs\\ (exe, msi, dmg, pkg)\r\n"
+                             L"  - Video\\ (mp4, mkv, mov, webm)\r\n"
+                             L"  - Torrents\\ (torrent)",
+                        28, 88, 560, 140);
+
+                    // --- Tab 3: Downloads ---
+                    mkChk(3, IDC_OPT_AUTORETRY,  L"Automatically retry failed segments", 28, 52, 520, s.auto_retry_failed);
+                    mkChk(3, IDC_OPT_AUTOREMOVE, L"Remove completed items from list automatically", 28, 86, 520, s.auto_remove_completed);
+                    mkLbl(3, L"Completed files remain saved on disk even if removed from the list.", 28, 124, 520);
+
+                    // --- Tab 4: File Types ---
+                    mkLbl(4, L"Intercept these file extensions from browser (space-separated):", 28, 50, 440);
+                    addCtrl(4, CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", utf8_to_wide(s.capture_file_types).c_str(),
+                        WS_CHILD | ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL,
+                        28, 76, 582, 220, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_FILETYPES)), nullptr, nullptr));
+                    addCtrl(4, CreateWindowW(L"BUTTON", L"Reset to Defaults", WS_CHILD,
+                        28, 308, 150, 28, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_RESETTYPES)), nullptr, nullptr));
+
+                    // --- Tab 5: Streaming & Sites ---
+                    mkLbl(5, L"Streaming Extraction Method:", 28, 50, 195);
+                    HWND methCombo = addCtrl(5, CreateWindowW(L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST,
+                        228, 46, 150, 120, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_METHOD)), nullptr, nullptr));
                     SendMessageW(methCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"auto"));
                     SendMessageW(methCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"direct"));
                     SendMessageW(methCombo, CB_SETCURSEL, (s.streaming_method == "direct") ? 1 : 0, 0);
 
-                    mkLbl(L"Preferred Quality:", 18, 248, 170);
-                    HWND qualCombo = CreateWindowW(L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST,
-                                                   195, 244, 140, 160, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_QUALITY)), nullptr, nullptr);
-                    const wchar_t* quals[] = { L"best", L"1080p", L"720p", L"480p", L"audio_only" };
+                    mkLbl(5, L"Preferred Video Quality:", 28, 84, 195);
+                    HWND qualCombo = addCtrl(5, CreateWindowW(L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST,
+                        228, 80, 150, 200, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_QUALITY)), nullptr, nullptr));
+                    const wchar_t* quals[] = { L"best", L"4320p", L"2160p", L"1440p", L"1080p", L"720p", L"480p", L"audio_only" };
                     int qSel = 0;
-                    for (int qi = 0; qi < 5; ++qi) {
+                    for (int qi = 0; qi < 8; ++qi) {
                         SendMessageW(qualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(quals[qi]));
                         if (utf8_to_wide(s.streaming_quality) == quals[qi]) qSel = qi;
                     }
                     SendMessageW(qualCombo, CB_SETCURSEL, qSel, 0);
 
-                    HWND updBtn = CreateWindowW(L"BUTTON", L"Check for Updates", WS_CHILD | WS_VISIBLE,
-                                                18, 294, 140, 30, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_CHECKUPD)), nullptr, nullptr);
-                    HWND saveBtn = CreateWindowW(L"BUTTON", L"Save Settings", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-                                                 322, 294, 110, 30, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_SAVE)), nullptr, nullptr);
-                    HWND cancelBtn = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE,
-                                                   438, 294, 90, 30, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_CANCEL)), nullptr, nullptr);
+                    mkLbl(5, L"Browser Cookies Source:", 28, 118, 195);
+                    HWND cookCombo = addCtrl(5, CreateWindowW(L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST,
+                        228, 114, 150, 160, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_COOKIES)), nullptr, nullptr));
+                    const wchar_t* cookies[] = { L"none", L"brave", L"chrome", L"edge", L"firefox" };
+                    int cSel = 0;
+                    for (int ci = 0; ci < 5; ++ci) {
+                        SendMessageW(cookCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(cookies[ci]));
+                        if (utf8_to_wide(s.browser_cookies) == cookies[ci]) cSel = ci;
+                    }
+                    SendMessageW(cookCombo, CB_SETCURSEL, cSel, 0);
 
+                    mkLbl(5, L"Streaming Domains (comma-separated):", 28, 152, 260);
+                    addCtrl(5, CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", utf8_to_wide(s.streaming_domains).c_str(),
+                        WS_CHILD | ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL,
+                        28, 174, 582, 86, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_DOMAINS)), nullptr, nullptr));
+                    addCtrl(5, CreateWindowW(L"BUTTON", L"Reset Sites", WS_CHILD,
+                        490, 146, 120, 24, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_RESETSITES)), nullptr, nullptr));
+
+                    mkLbl(5, L"yt-dlp Path (optional):", 28, 274, 155);
+                    addCtrl(5, CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", utf8_to_wide(s.ytdlp_path).c_str(),
+                        WS_CHILD | ES_AUTOHSCROLL, 190, 270, 420, 24, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_YTDLP)), nullptr, nullptr));
+
+                    mkLbl(5, L"ffmpeg Path (optional):", 28, 308, 155);
+                    addCtrl(5, CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", utf8_to_wide(s.ffmpeg_path).c_str(),
+                        WS_CHILD | ES_AUTOHSCROLL, 190, 304, 420, 24, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_FFMPEG)), nullptr, nullptr));
+
+                    // Bottom Save / Cancel buttons (always visible)
+                    HWND saveBtn = CreateWindowW(L"BUTTON", L"Save Settings", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+                        396, 390, 116, 32, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_SAVE)), nullptr, nullptr);
+                    HWND cancelBtn = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE,
+                        520, 390, 108, 32, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_CANCEL)), nullptr, nullptr);
                     if (g_fontRegular) {
-                        for (HWND h : { dirEdit, brBtn, connCombo, methCombo, qualCombo, updBtn, saveBtn, cancelBtn }) {
-                            SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontRegular), TRUE);
-                        }
+                        SendMessageW(saveBtn, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontRegular), TRUE);
+                        SendMessageW(cancelBtn, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontRegular), TRUE);
+                    }
+
+                    switchTab(0);
+                    return 0;
+                }
+                case WM_NOTIFY: {
+                    auto* nm = reinterpret_cast<NMHDR*>(lp);
+                    if (nm && nm->idFrom == IDC_OPT_TAB && nm->code == TCN_SELCHANGE && st) {
+                        int sel = TabCtrl_GetCurSel(st->tabCtrl);
+                        switchTab(sel);
                     }
                     return 0;
+                }
+                case WM_CTLCOLORSTATIC: {
+                    SetBkMode(reinterpret_cast<HDC>(wp), TRANSPARENT);
+                    return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
                 }
                 case WM_COMMAND: {
                     int id = LOWORD(wp);
@@ -804,29 +1041,55 @@ void show_options_dialog(HWND parent) {
                         if (!picked.empty()) {
                             SetWindowTextW(GetDlgItem(hwnd, IDC_OPT_DIR), picked.c_str());
                         }
+                    } else if (id == IDC_OPT_GETEXT) {
+                        on_download_extension_clicked(hwnd);
                     } else if (id == IDC_OPT_CHECKUPD) {
                         PostMessageW(g_hwnd, WM_COMMAND, IDC_BTN_UPDATE, 0);
+                    } else if (id == IDC_OPT_RESETTYPES) {
+                        SetWindowTextW(GetDlgItem(hwnd, IDC_OPT_FILETYPES),
+                            L"EXE ZIP RAR 7Z DMG ISO TAR GZ PKG BIN APK MSI PDF DOC DOCX XLS XLSX PPT PPTX TORRENT");
+                    } else if (id == IDC_OPT_RESETSITES) {
+                        SetWindowTextW(GetDlgItem(hwnd, IDC_OPT_DOMAINS),
+                            L"youtube.com,youtu.be,googlevideo.com,vimeo.com,dailymotion.com,twitch.tv,tiktok.com,twitter.com,x.com,instagram.com,facebook.com,fb.watch,soundcloud.com,bilibili.com,rumble.com,kick.com,reddit.com,streamable.com");
                     } else if (id == IDC_OPT_SAVE) {
                         auto s = g_orchestrator->get_settings();
-                        wchar_t dirBuf[MAX_PATH] = {0};
-                        GetWindowTextW(GetDlgItem(hwnd, IDC_OPT_DIR), dirBuf, MAX_PATH);
-                        if (wcslen(dirBuf) > 0) s.default_download_dir = wide_to_utf8(dirBuf);
+                        auto readText = [&](int ctrlId, int maxLen) -> std::string {
+                            std::vector<wchar_t> buf(static_cast<size_t>(maxLen) + 1, L'\0');
+                            GetWindowTextW(GetDlgItem(hwnd, ctrlId), buf.data(), maxLen);
+                            return wide_to_utf8(buf.data());
+                        };
+
+                        std::string dir = readText(IDC_OPT_DIR, MAX_PATH);
+                        if (!dir.empty()) s.default_download_dir = dir;
 
                         int connIdx = static_cast<int>(SendMessageW(GetDlgItem(hwnd, IDC_OPT_MAXCONN), CB_GETCURSEL, 0, 0));
                         int connVals[] = { 0, 4, 8, 16, 32 };
                         if (connIdx >= 0 && connIdx < 5) s.max_connections = connVals[connIdx];
 
-                        s.auto_start_downloads = (SendMessageW(GetDlgItem(hwnd, IDC_OPT_AUTOSTART), BM_GETCHECK, 0, 0) == BST_CHECKED);
-                        s.auto_suggest_folder  = (SendMessageW(GetDlgItem(hwnd, IDC_OPT_AUTOSUGGEST), BM_GETCHECK, 0, 0) == BST_CHECKED);
-                        s.auto_retry_failed    = (SendMessageW(GetDlgItem(hwnd, IDC_OPT_AUTORETRY), BM_GETCHECK, 0, 0) == BST_CHECKED);
+                        s.auto_start_downloads  = (SendMessageW(GetDlgItem(hwnd, IDC_OPT_AUTOSTART), BM_GETCHECK, 0, 0) == BST_CHECKED);
+                        s.auto_suggest_folder   = (SendMessageW(GetDlgItem(hwnd, IDC_OPT_AUTOSUGGEST), BM_GETCHECK, 0, 0) == BST_CHECKED);
+                        s.auto_retry_failed     = (SendMessageW(GetDlgItem(hwnd, IDC_OPT_AUTORETRY), BM_GETCHECK, 0, 0) == BST_CHECKED);
                         s.auto_remove_completed = (SendMessageW(GetDlgItem(hwnd, IDC_OPT_AUTOREMOVE), BM_GETCHECK, 0, 0) == BST_CHECKED);
+
+                        std::string ftypes = readText(IDC_OPT_FILETYPES, 2048);
+                        if (!ftypes.empty()) s.capture_file_types = ftypes;
 
                         int mIdx = static_cast<int>(SendMessageW(GetDlgItem(hwnd, IDC_OPT_METHOD), CB_GETCURSEL, 0, 0));
                         s.streaming_method = (mIdx == 1) ? "direct" : "auto";
 
-                        const char* qVals[] = { "best", "1080p", "720p", "480p", "audio_only" };
+                        const char* qVals[] = { "best", "4320p", "2160p", "1440p", "1080p", "720p", "480p", "audio_only" };
                         int qIdx = static_cast<int>(SendMessageW(GetDlgItem(hwnd, IDC_OPT_QUALITY), CB_GETCURSEL, 0, 0));
-                        if (qIdx >= 0 && qIdx < 5) s.streaming_quality = qVals[qIdx];
+                        if (qIdx >= 0 && qIdx < 8) s.streaming_quality = qVals[qIdx];
+
+                        const char* cVals[] = { "none", "brave", "chrome", "edge", "firefox" };
+                        int cIdx = static_cast<int>(SendMessageW(GetDlgItem(hwnd, IDC_OPT_COOKIES), CB_GETCURSEL, 0, 0));
+                        if (cIdx >= 0 && cIdx < 5) s.browser_cookies = cVals[cIdx];
+
+                        std::string doms = readText(IDC_OPT_DOMAINS, 4096);
+                        if (!doms.empty()) s.streaming_domains = doms;
+
+                        s.ytdlp_path  = readText(IDC_OPT_YTDLP, MAX_PATH);
+                        s.ffmpeg_path = readText(IDC_OPT_FFMPEG, MAX_PATH);
 
                         g_orchestrator->save_settings(s);
                         update_autostart_button_label();
@@ -839,6 +1102,12 @@ void show_options_dialog(HWND parent) {
                 case WM_CLOSE:
                     DestroyWindow(hwnd);
                     return 0;
+                case WM_NCDESTROY:
+                    if (st) {
+                        delete st;
+                        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                    }
+                    break;
             }
             return DefWindowProcW(hwnd, msg, wp, lp);
         };
@@ -853,11 +1122,12 @@ void show_options_dialog(HWND parent) {
     }
     RECT rc{};
     GetWindowRect(parent, &rc);
-    int x = rc.left + (rc.right - rc.left - 560) / 2;
-    int y = rc.top + (rc.bottom - rc.top - 380) / 2;
+    int w = 646, h = 468;
+    int x = rc.left + (rc.right - rc.left - w) / 2;
+    int y = rc.top + (rc.bottom - rc.top - h) / 2;
     CreateWindowExW(WS_EX_DLGMODALFRAME, L"UDMOptionsDialog", L"UDM Options & Preferences",
                     WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-                    x, y, 560, 380, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
+                    x, y, w, h, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
 }
 
 // Download Confirmation Dialog (shown when Auto-Start is OFF)
@@ -1667,6 +1937,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 ShellExecuteW(nullptr, L"open", utf8_to_wide(dir).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             } else if (id == IDC_BTN_OPTIONS) {
                 show_options_dialog(hwnd);
+            } else if (id == IDC_BTN_EXTENSION) {
+                on_download_extension_clicked(hwnd);
             } else if (id == IDC_BTN_AUTOSTART && g_orchestrator) {
                 auto s = g_orchestrator->get_settings();
                 s.auto_start_downloads = !s.auto_start_downloads;
