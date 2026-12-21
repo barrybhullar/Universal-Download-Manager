@@ -22,8 +22,9 @@ jobs:
         with:
           arch: x64
 
-      - name: Cache vcpkg packages
-        uses: actions/cache@v4
+      - name: Restore vcpkg cache
+        id: vcpkg-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             vcpkg_installed
@@ -43,6 +44,16 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=x64-windows
 
+      - name: Save vcpkg cache
+        if: always() && steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            vcpkg_installed
+            build/vcpkg_installed
+            ~/AppData/Local/vcpkg/archives
+          key: ${{ runner.os }}-vcpkg-${{ hashFiles('vcpkg.json') }}
+
       - name: Build Release binaries & tests
         shell: pwsh
         run: cmake --build build --parallel
@@ -52,7 +63,9 @@ jobs:
         run: |
           $env:PATH = "$(Resolve-Path build);$(Resolve-Path build\vcpkg_installed\x64-windows\bin);$(Resolve-Path vcpkg_installed\x64-windows\bin -ErrorAction SilentlyContinue);$env:PATH"
           .\build\test_suite.exe
+          if ($LASTEXITCODE -ne 0) { Write-Host "test_suite.exe exited with $LASTEXITCODE"; exit $LASTEXITCODE }
           .\build\test_audit_suite.exe
+          if ($LASTEXITCODE -ne 0) { Write-Host "test_audit_suite.exe exited with $LASTEXITCODE"; exit $LASTEXITCODE }
 
       - name: Stage Windows distribution & build Inno Setup installer
         shell: pwsh

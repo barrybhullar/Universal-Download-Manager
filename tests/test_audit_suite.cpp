@@ -340,13 +340,18 @@ int main() {
     std::cout << "===================================================\n";
     std::cout << "  UDM INDEPENDENT AUDIT & REGRESSION TEST SUITE    \n";
     std::cout << "===================================================\n";
-    test_edge_case_orchestrator();
-    test_database_robustness();
-    test_torrent_malformed_and_resume();
-    test_interface_validation();
-    test_streaming_configuration();
-    test_extension_bridge_security();
-    test_updater_logic();
+    try {
+        test_edge_case_orchestrator();
+        test_database_robustness();
+        test_torrent_malformed_and_resume();
+        test_interface_validation();
+        test_streaming_configuration();
+        test_extension_bridge_security();
+        test_updater_logic();
+    } catch (const std::exception& e) {
+        std::cerr << "[FAIL] Uncaught exception in test_audit_suite: " << e.what() << std::endl;
+        return 1;
+    }
     std::cout << "===================================================\n";
     std::cout << "  ALL AUDIT & REGRESSION SUITES PASSED! [7/7]      \n";
     std::cout << "===================================================\n";

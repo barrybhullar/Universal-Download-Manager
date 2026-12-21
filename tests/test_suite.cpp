@@ -97,20 +97,26 @@ void test_torrent_engine() {
     db->init();
 
     TorrentEngine engine(db, test_resume);
+    std::cout << "  -> Calling engine.init()..." << std::endl;
     assert(engine.init() == true);
 
     std::string test_magnet = "magnet:?xt=urn:btih:3b10b050b104bb7694579020a333e66e2299702b&dn=ubuntu-24.04-desktop-amd64.iso";
+    std::cout << "  -> Calling engine.add_magnet()..." << std::endl;
     std::string dl_id = engine.add_magnet(test_magnet, fs::temp_directory_path().string());
+    std::cout << "  -> add_magnet returned: " << dl_id << std::endl;
     assert(!dl_id.empty());
     assert(engine.has_torrent(dl_id) == true);
 
+    std::cout << "  -> Calling engine.get_summary()..." << std::endl;
     auto summary = engine.get_summary(dl_id);
     assert(summary.id == dl_id);
     assert(summary.info_hash == "3b10b050b104bb7694579020a333e66e2299702b");
 
+    std::cout << "  -> Calling engine.get_segments()..." << std::endl;
     auto segs = engine.get_segments(dl_id);
     assert(segs.size() == 4);
 
+    std::cout << "  -> Calling pause/resume/remove/stop..." << std::endl;
     engine.pause(dl_id);
     engine.resume(dl_id);
     engine.set_torrent_download_limit(dl_id, 1024 * 1024);
@@ -160,10 +166,15 @@ int main() {
     std::cout << " UNIVERSAL DOWNLOAD MANAGER TEST SUITE  \n";
     std::cout << "========================================\n";
 
-    test_database();
-    test_network_adapters();
-    test_torrent_engine();
-    test_orchestrator();
+    try {
+        test_database();
+        test_network_adapters();
+        test_torrent_engine();
+        test_orchestrator();
+    } catch (const std::exception& e) {
+        std::cerr << "[FAIL] Uncaught exception in test_suite: " << e.what() << std::endl;
+        return 1;
+    }
 
     std::cout << "========================================\n";
     std::cout << " ALL UNIT & INTEGRATION TESTS PASSED!   \n";
