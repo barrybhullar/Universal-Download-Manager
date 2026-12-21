@@ -97,6 +97,7 @@ struct WriteContext {
     std::vector<char> buffer;
     int64_t buffer_start_offset{0};
     int64_t uncommitted_segment_bytes{0};
+    int64_t bytes_written_this_call{0};
 
     void flush() {
         if (!buffer.empty() && fd >= 0) {
@@ -171,6 +172,7 @@ static size_t curl_write_callback(void* contents, size_t size, size_t nmemb, voi
         ctx->total_downloaded->fetch_add(total_bytes);
     }
     ctx->uncommitted_segment_bytes += total_bytes;
+    ctx->bytes_written_this_call += total_bytes;
 
     if (ctx->buffer.size() >= 1048576) {
         ctx->flush();
@@ -238,16 +240,14 @@ std::vector<StreamSegment> DownloadTask::get_segments() const {
 void DownloadTask::start(ProgressCallback callback) {
     if (is_running_) return;
 
-    // Join lingering monitor thread if any
+    // Ensure any previous monitor_thread_ (from a recent pause) finishes cleanly before starting a new run()
     is_paused_ = true;
+    is_running_ = false;
     if (monitor_thread_.joinable()) {
         if (std::this_thread::get_id() != monitor_thread_.get_id()) {
-            std::shared_ptr<DownloadTask> self = weak_from_this().lock();
-            std::thread([self, th = std::move(monitor_thread_)]() mutable {
-                if (th.joinable()) {
-                    th.join();
-                }
-            }).detach();
+            monitor_thread_.join();
+        } else {
+            monitor_thread_.detach();
         }
     }
 
@@ -729,6 +729,7 @@ bool DownloadTask::probe_remote_file() {
     }
 
     curl_easy_cleanup(curl);
+    probed_ = true;
     return (get_total_size() > 0);
 }
 
@@ -859,6 +860,10 @@ void DownloadTask::run() {
         }
 
         record_.status = "downloading";
+        record_.error_message.clear();
+        fatal_auth_errors_ = 0;
+        consecutive_auth_errors_ = 0;
+        last_http_code_ = 0;
         turbobond::AppSettings settings;
         if (db_) settings = db_->get_settings();
 
@@ -868,12 +873,17 @@ void DownloadTask::run() {
             return;
         }
 
-        if (record_.total_size <= 0) {
+        if (record_.total_size <= 0 || !probed_) {
+            int64_t known_total = record_.total_size;
             probe_remote_file();
+            if (record_.total_size <= 0 && known_total > 0) {
+                std::lock_guard<std::mutex> lock(record_mutex_);
+                record_.total_size = known_total;
+            }
             if (!is_running_ || is_paused_) {
                 return;
             }
-            if (last_http_code_ == 403 || last_http_code_ == 401 || !record_.error_message.empty()) {
+            if ((last_http_code_ == 403 || last_http_code_ == 401 || !record_.error_message.empty()) && record_.total_size <= 0) {
                 {
                     std::lock_guard<std::mutex> lock(record_mutex_);
                     record_.status = "error";
@@ -1047,7 +1057,7 @@ void DownloadTask::run() {
                 std::string worker_iface = (!active_pool.empty()) ? active_pool[w % active_pool.size()].name : "";
 
                 while (is_running_ && !is_paused_) {
-                    if (fatal_auth_errors_.load() >= 2 && total_downloaded_.load() == 0) {
+                    if (consecutive_auth_errors_.load() >= 8) {
                         break;
                     }
                     int piece_idx = -1;
@@ -1065,11 +1075,11 @@ void DownloadTask::run() {
                         for (size_t i = 0; i < segments_.size(); ++i) {
                             if (segments_[i].status == "waiting") {
                                 int64_t seg_cap = (segments_[i].end_byte > 0) ? (segments_[i].end_byte - segments_[i].start_byte + 1) : record_.total_size;
-                                if (seg_cap > 0 && segments_[i].downloaded_bytes < seg_cap) {
+                                if (seg_cap <= 0 || segments_[i].downloaded_bytes < seg_cap) {
                                     piece_idx = static_cast<int>(i);
                                     segments_[i].status = "downloading";
                                     break;
-                                } else if (seg_cap > 0 && segments_[i].downloaded_bytes >= seg_cap) {
+                                } else {
                                     segments_[i].status = "done";
                                 }
                             }
@@ -1119,31 +1129,55 @@ void DownloadTask::run() {
                         seg.bound_interface = worker_iface;
                     }
 
-                    int64_t seg_start = seg.start_byte + seg.downloaded_bytes;
+                    int64_t seg_start = supports_ranges_ ? (seg.start_byte + seg.downloaded_bytes) : 0;
                     int64_t seg_end = seg.end_byte;
 
                     download_segment(piece_idx, seg_start, seg_end, worker_iface, persistent_curl_ptr, shared_fd);
                     persistent_curl = reinterpret_cast<CURL*>(persistent_curl_ptr);
 
+                    // If server rejected Range requests mid-download, collapse to a single full-file stream on piece 0
+                    if (!supports_ranges_ && seg.start_byte > 0) {
+                        std::lock_guard<std::mutex> lock(segments_mutex_);
+                        if (!segments_.empty()) {
+                            segments_.resize(1);
+                            segments_[0].id = 1;
+                            segments_[0].start_byte = 0;
+                            segments_[0].end_byte = (record_.total_size > 0) ? (record_.total_size - 1) : 0;
+                            segments_[0].downloaded_bytes = 0;
+                            segments_[0].status = "waiting";
+                            total_downloaded_ = 0;
+                            std::lock_guard<std::mutex> qlock(queue_mutex);
+                            std::queue<int> empty_q;
+                            piece_queue.swap(empty_q);
+                            piece_queue.push(0);
+                        }
+                        continue;
+                    }
+
                     bool piece_done = false;
                     bool piece_retry = false;
                     {
                         std::lock_guard<std::mutex> lock(segments_mutex_);
-                        if (segments_[piece_idx].status == "done") {
-                            piece_done = true;
-                        } else if (segments_[piece_idx].status == "waiting") {
-                            piece_retry = true;
+                        if (piece_idx < static_cast<int>(segments_.size())) {
+                            if (segments_[piece_idx].status == "done") {
+                                piece_done = true;
+                            } else if (segments_[piece_idx].status == "waiting") {
+                                piece_retry = true;
+                            }
                         }
                     }
 
                     if (piece_done) {
                         // Signal monitoring thread to persist segments in a single batched transaction
                         segments_dirty_.store(true);
-                    } else if (piece_retry && is_running_ && !is_paused_ && fatal_auth_errors_.load() < 2) {
-                        // Transient chunk error or stall timeout: immediately re-queue piece so fresh worker picks up
+                    } else if (piece_retry && is_running_ && !is_paused_ && consecutive_auth_errors_.load() < 8) {
+                        // Back off outside queue_mutex so other workers aren't blocked;
+                        // rate-limited servers (429/503/403) get a longer pause so active slots can finish
+                        int last_code = last_http_code_.load();
+                        int backoff_ms = (last_code == 429 || last_code == 503 || last_code == 403) ? 800 : 150;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(backoff_ms));
                         std::lock_guard<std::mutex> lock(queue_mutex);
                         piece_queue.push(piece_idx);
-                        std::this_thread::sleep_for(std::chrono::milliseconds(50));
                     }
                 }
 
@@ -1274,16 +1308,19 @@ void DownloadTask::run() {
                 progress_callback_(record_, get_segments());
             }
 
-            // Fatal auth failure detection (HTTP 403 / 401 Forbidden)
-            if ((fatal_auth_errors_.load() >= 1 || last_http_code_ == 403 || last_http_code_ == 401) && current == 0) {
+            // Fatal auth failure detection (HTTP 403 / 401 Forbidden or expired link)
+            if (consecutive_auth_errors_.load() >= 8 ||
+                ((fatal_auth_errors_.load() >= 2 || last_http_code_ == 403 || last_http_code_ == 401) && current == 0 && !any_downloading)) {
                 {
                     std::lock_guard<std::mutex> lock(record_mutex_);
                     record_.status = "error";
-                    record_.error_message = "HTTP 403 Forbidden: Cloudflare verification or authentication required";
+                    record_.error_message = (current > 0)
+                        ? "Download stopped: link expired or server rejected remaining segments (HTTP 403/401)"
+                        : "HTTP 403 Forbidden: Cloudflare verification or authentication required";
                     record_.speed_bps = 0;
                 }
                 if (db_) {
-                    db_->update_progress(record_.id, 0, record_.total_size, record_.progress, 0, "error");
+                    db_->update_progress(record_.id, current, record_.total_size, record_.progress, 0, "error");
                 }
                 if (progress_callback_) {
                     progress_callback_(record_, get_segments());
@@ -1960,9 +1997,9 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
 
-    // Anti-stall watchdog: kill connection if frozen or throttled below 30 KB/s for 25 seconds
-    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 30720L); // 30 KB/s
-    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 25L);      // 25 seconds
+    // Anti-stall watchdog: kill connection only if truly stalled (< 1 KB/s for 25 seconds)
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L); // 1 KB/s
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 25L);     // 25 seconds
 
     curl_easy_setopt(curl, CURLOPT_URL, record_.source_url.c_str());
 #ifdef _WIN32
@@ -2065,6 +2102,9 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
 
     long http_code = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
+    if (http_code > 0) {
+        last_http_code_ = static_cast<int>(http_code);
+    }
     char* eff_url = nullptr;
     curl_easy_getinfo(curl, CURLINFO_EFFECTIVE_URL, &eff_url);
     bool redirected_to_login = false;
@@ -2075,9 +2115,18 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
             redirected_to_login = true;
         }
     }
+
+    // Detect servers that ignore Range: headers and return 200 OK for non-zero offsets
+    if (http_code == 200 && start > 0) {
+        supports_ranges_ = false;
+    }
+
     bool http_failed = (http_code >= 400 || redirected_to_login);
-    if (http_code == 403 || http_code == 401 || redirected_to_login || (http_code >= 400 && dl_bytes == 0)) {
+    if (ctx.bytes_written_this_call > 0) {
+        consecutive_auth_errors_ = 0;
+    } else if (http_code == 403 || http_code == 401 || http_code == 404 || http_code == 410 || redirected_to_login) {
         fatal_auth_errors_.fetch_add(1);
+        consecutive_auth_errors_.fetch_add(1);
     }
 
     bool segment_succeeded = false;
@@ -2104,9 +2153,14 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
                 segments_[segment_idx].status = "paused";
             } else if (segment_succeeded) {
                 segments_[segment_idx].status = "done";
-            } else if (fatal_auth_errors_.load() >= 3 && total_downloaded_.load() == 0) {
+            } else if (consecutive_auth_errors_.load() >= 8) {
                 segments_[segment_idx].status = "error";
             } else {
+                if (!supports_ranges_) {
+                    // Single-stream retry must restart from offset 0 since Range is unsupported
+                    segments_[segment_idx].downloaded_bytes = 0;
+                    total_downloaded_ = 0;
+                }
                 segments_[segment_idx].status = "waiting";
             }
         }

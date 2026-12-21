@@ -56,12 +56,14 @@ private:
     std::atomic<bool> is_running_{false};
     std::atomic<bool> is_paused_{false};
     std::atomic<bool> is_probing_{false};
+    std::atomic<bool> probed_{false};
     std::atomic<bool> is_stream_tunnel_{false};
     std::atomic<bool> supports_ranges_{true};
     std::atomic<int64_t> total_downloaded_{0};
     std::atomic<int64_t> ytdlp_pid_{0};
     std::atomic<bool> segments_dirty_{false};
     std::atomic<int> fatal_auth_errors_{0};
+    std::atomic<int> consecutive_auth_errors_{0};
     std::atomic<int> last_http_code_{0};
 
     int stream_fd_{-1};
