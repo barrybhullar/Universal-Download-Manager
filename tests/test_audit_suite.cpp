@@ -42,8 +42,9 @@ void test_edge_case_orchestrator() {
     std::string test_db = audit_tmp("udm_audit_orch.sqlite");
     clean_db_files(test_db);
 
-    Orchestrator orch(test_db);
-    assert(orch.init() == true);
+    {
+        Orchestrator orch(test_db);
+        assert(orch.init() == true);
 
     // Unicode filenames
     assert(orch.get_category("中文测试_dokument.pdf") == Category::Documents);
@@ -87,7 +88,8 @@ void test_edge_case_orchestrator() {
     assert(!id3.empty() && id3 != id1);
 
     orch.delete_download(id1, false);
-    orch.delete_download(id3, false);
+        orch.delete_download(id3, false);
+    }
     clean_db_files(test_db);
     std::cout << "[PASS] Orchestrator edge cases passed!\n" << std::endl;
 }
@@ -98,8 +100,9 @@ void test_database_robustness() {
     std::string test_db = audit_tmp("udm_audit_db.sqlite");
     clean_db_files(test_db);
 
-    Database db(test_db);
-    assert(db.init() == true);
+    {
+        Database db(test_db);
+        assert(db.init() == true);
 
     // Rapid concurrent state updates
     std::vector<std::thread> workers;
@@ -131,13 +134,14 @@ void test_database_robustness() {
 
     auto list = db.get_all_downloads();
     assert(list.size() == 10);
-    for (const auto& item : list) {
-        assert(item.status == "completed");
-        assert(item.downloaded_size == 1000000);
-        assert(item.progress == 100.0);
+        for (const auto& item : list) {
+            assert(item.status == "completed");
+            assert(item.downloaded_size == 1000000);
+            assert(item.progress == 100.0);
+        }
     }
 
-    fs::remove(test_db);
+    clean_db_files(test_db);
     std::cout << "[PASS] Database robustness verified!\n" << std::endl;
 }
 
@@ -193,7 +197,9 @@ void test_torrent_malformed_and_resume() {
     assert(engine.has_torrent(vid) == false);
 
     engine.stop();
-    fs::remove_all(resume_dir);
+    db.reset();
+    std::error_code ec;
+    fs::remove_all(resume_dir, ec);
     clean_db_files(torrent_db);
     std::cout << "[PASS] BitTorrent malformed input & resume checks passed!\n" << std::endl;
 }
@@ -218,8 +224,9 @@ void test_streaming_configuration() {
     std::string test_db = audit_tmp("udm_audit_streaming.sqlite");
     clean_db_files(test_db);
 
-    Database db(test_db);
-    assert(db.init() == true);
+    {
+        Database db(test_db);
+        assert(db.init() == true);
 
     // Verify defaults
     AppSettings s = db.get_settings();
@@ -266,9 +273,10 @@ void test_streaming_configuration() {
     assert(found_u->id == "test_dup_101");
     assert(found_u->filename == "unique_video.mp4");
 
-    auto found_p = db.find_download_by_path(audit_tmp(), "unique_video.mp4");
-    assert(found_p.has_value());
-    assert(found_p->id == "test_dup_101");
+        auto found_p = db.find_download_by_path(audit_tmp(), "unique_video.mp4");
+        assert(found_p.has_value());
+        assert(found_p->id == "test_dup_101");
+    }
 
     clean_db_files(test_db);
     std::cout << "[PASS] Streaming configuration & persistence verified!\n" << std::endl;

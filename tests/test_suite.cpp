@@ -23,8 +23,9 @@ void test_database() {
     std::string test_db = tmp_path("udm_test_db.sqlite");
     if (fs::exists(test_db)) fs::remove(test_db);
 
-    Database db(test_db);
-    assert(db.init() == true);
+    {
+        Database db(test_db);
+        assert(db.init() == true);
 
     DownloadRecord rec;
     rec.id = "test_dl_001";
@@ -63,11 +64,13 @@ void test_database() {
     assert(s2.max_connections == 16);
     assert(s2.auto_suggest_folder == false);
 
-    assert(db.delete_download("test_dl_001", false) == true);
-    all = db.get_all_downloads();
-    assert(all.empty());
+        assert(db.delete_download("test_dl_001", false) == true);
+        all = db.get_all_downloads();
+        assert(all.empty());
+    }
 
-    fs::remove(test_db);
+    std::error_code ec;
+    fs::remove(test_db, ec);
     std::cout << "[PASS] Database Unit Tests Passed!\n" << std::endl;
 }
 
@@ -125,8 +128,10 @@ void test_torrent_engine() {
     assert(engine.has_torrent(dl_id) == false);
 
     engine.stop();
-    fs::remove_all(test_resume);
-    fs::remove(torrent_db);
+    db.reset();
+    std::error_code ec;
+    fs::remove_all(test_resume, ec);
+    fs::remove(torrent_db, ec);
     std::cout << "[PASS] Torrent Engine Tests Passed!\n" << std::endl;
 }
 
@@ -135,8 +140,9 @@ void test_orchestrator() {
     std::string orch_db = tmp_path("udm_test_orch.sqlite");
     if (fs::exists(orch_db)) fs::remove(orch_db);
 
-    Orchestrator orch(orch_db);
-    assert(orch.init() == true);
+    {
+        Orchestrator orch(orch_db);
+        assert(orch.init() == true);
 
     // Category resolution tests
     assert(orch.get_category("archive.zip") == Category::Compressed);
@@ -155,9 +161,11 @@ void test_orchestrator() {
 
     orch.pause_download(tid);
     orch.resume_download(tid);
-    orch.delete_download(tid, false);
+        orch.delete_download(tid, false);
+    }
 
-    fs::remove(orch_db);
+    std::error_code ec;
+    fs::remove(orch_db, ec);
     std::cout << "[PASS] Orchestrator Tests Passed!\n" << std::endl;
 }
 

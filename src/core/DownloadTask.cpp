@@ -200,7 +200,8 @@ int64_t DownloadTask::get_total_size() const {
 void DownloadTask::async_probe() {
     if (is_running_ || is_probing_) return;
     is_probing_ = true;
-    std::thread([this]() {
+    std::shared_ptr<DownloadTask> self = weak_from_this().lock();
+    std::thread([this, self]() {
         probe_remote_file();
         is_probing_ = false;
     }).detach();
@@ -241,7 +242,8 @@ void DownloadTask::start(ProgressCallback callback) {
     is_paused_ = true;
     if (monitor_thread_.joinable()) {
         if (std::this_thread::get_id() != monitor_thread_.get_id()) {
-            std::thread([th = std::move(monitor_thread_)]() mutable {
+            std::shared_ptr<DownloadTask> self = weak_from_this().lock();
+            std::thread([self, th = std::move(monitor_thread_)]() mutable {
                 if (th.joinable()) {
                     th.join();
                 }
@@ -290,7 +292,8 @@ void DownloadTask::cancel() {
     }
     if (monitor_thread_.joinable()) {
         if (std::this_thread::get_id() != monitor_thread_.get_id()) {
-            std::thread([th = std::move(monitor_thread_)]() mutable {
+            std::shared_ptr<DownloadTask> self = weak_from_this().lock();
+            std::thread([self, th = std::move(monitor_thread_)]() mutable {
                 if (th.joinable()) {
                     th.join();
                 }
