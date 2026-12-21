@@ -12,6 +12,8 @@ SolidCompression=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
+SetupIconFile=..\resources\udm.ico
+UninstallDisplayIcon={app}\UDM.exe
 
 [Files]
 Source: "..\dist_stage\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

@@ -45,8 +45,8 @@ if(WIN32)
     )
     target_link_libraries(udm_core PUBLIC ws2_32 iphlpapi shell32 advapi32)
 
-    add_executable(UDM WIN32 src/win/WinMain.cpp)
-    target_link_libraries(UDM PRIVATE udm_core comctl32 shell32 advapi32 gdiplus uxtheme)
+    add_executable(UDM WIN32 src/win/WinMain.cpp resources/udm.rc)
+    target_link_libraries(UDM PRIVATE udm_core comctl32 shell32 advapi32 gdiplus uxtheme ole32)
 
     add_executable(udm_native_host src/net/udm_native_host.cpp)
     target_compile_definitions(udm_native_host PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)

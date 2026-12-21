@@ -34,11 +34,14 @@
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "uxtheme.lib")
+#pragma comment(lib, "ole32.lib")
 
 namespace {
 
-constexpr int TOOLBAR_H = 72;
-constexpr int SIDEBAR_W = 215;
+constexpr int IDI_APP_ICON = 101;
+constexpr int TOOLBAR_H = 74;
+constexpr int SIDEBAR_W = 220;
+constexpr int SIDEBAR_HDR_H = 26;
 constexpr int STATUSBAR_H = 26;
 
 constexpr UINT WM_TRAYICON = WM_USER + 1;
@@ -50,6 +53,7 @@ constexpr int IDC_LISTVIEW = 101;
 constexpr int IDC_SIDEBAR = 102;
 constexpr int IDC_SEARCH = 103;
 constexpr int IDC_STATUSBAR = 104;
+constexpr int IDC_SIDEBAR_HDR = 105;
 
 // Toolbar button IDs
 constexpr int IDC_BTN_ADD_URL = 110;
@@ -60,11 +64,21 @@ constexpr int IDC_BTN_STOP_ALL = 114;
 constexpr int IDC_BTN_DELETE = 115;
 constexpr int IDC_BTN_DELETE_COMP = 116;
 constexpr int IDC_BTN_OPEN_FOLDER = 117;
-constexpr int IDC_BTN_AUTOSTART = 118;
-constexpr int IDC_BTN_UPDATE = 119;
+constexpr int IDC_BTN_OPTIONS = 118;
+constexpr int IDC_BTN_AUTOSTART = 119;
+constexpr int IDC_BTN_UPDATE = 120;
 
+// Tray & Context Menu IDs
 constexpr int IDM_TRAY_SHOW = 201;
 constexpr int IDM_TRAY_EXIT = 202;
+constexpr int IDM_CTX_OPEN_FILE = 210;
+constexpr int IDM_CTX_OPEN_FOLDER = 211;
+constexpr int IDM_CTX_RESUME = 212;
+constexpr int IDM_CTX_PAUSE = 213;
+constexpr int IDM_CTX_RESTART = 214;
+constexpr int IDM_CTX_COPY_URL = 215;
+constexpr int IDM_CTX_DELETE = 216;
+constexpr int IDM_CTX_DELETE_FILE = 217;
 
 // Add URL dialog controls
 constexpr int IDC_DLG_EDIT_URL = 301;
@@ -75,6 +89,28 @@ constexpr int IDC_DLG_CANCEL = 303;
 constexpr int IDC_POP_PAUSE = 401;
 constexpr int IDC_POP_CANCEL = 402;
 constexpr int IDC_POP_OPEN_FOLDER = 403;
+
+// Options dialog controls
+constexpr int IDC_OPT_DIR = 501;
+constexpr int IDC_OPT_BROWSE = 502;
+constexpr int IDC_OPT_MAXCONN = 503;
+constexpr int IDC_OPT_AUTOSTART = 504;
+constexpr int IDC_OPT_AUTOSUGGEST = 505;
+constexpr int IDC_OPT_AUTORETRY = 506;
+constexpr int IDC_OPT_AUTOREMOVE = 507;
+constexpr int IDC_OPT_METHOD = 508;
+constexpr int IDC_OPT_QUALITY = 509;
+constexpr int IDC_OPT_CHECKUPD = 510;
+constexpr int IDC_OPT_SAVE = 511;
+constexpr int IDC_OPT_CANCEL = 512;
+
+// Confirmation dialog controls
+constexpr int IDC_CONF_FN = 601;
+constexpr int IDC_CONF_DIR = 602;
+constexpr int IDC_CONF_BROWSE = 603;
+constexpr int IDC_CONF_START = 604;
+constexpr int IDC_CONF_LATER = 605;
+constexpr int IDC_CONF_CANCEL = 606;
 
 enum class FilterMode {
     All = 0,
@@ -92,7 +128,6 @@ struct SidebarRow {
     FilterMode filter;
     const wchar_t* label;
     COLORREF iconColor;
-    const wchar_t* glyph;
     bool indented;
     int count;
 };
@@ -101,12 +136,19 @@ struct ToolbarBtnSpec {
     int id;
     const wchar_t* label;
     COLORREF accentColor;
-    const wchar_t* glyph;
+};
+
+struct PendingConfirmData {
+    std::string id;
+    std::string url;
+    std::string filename;
+    std::string destDir;
 };
 
 HWND g_hwnd = nullptr;
 HWND g_listView = nullptr;
 HWND g_sidebar = nullptr;
+HWND g_sidebarHdr = nullptr;
 HWND g_searchBox = nullptr;
 HWND g_statusBar = nullptr;
 std::vector<HWND> g_toolbarBtns;
@@ -116,6 +158,8 @@ HFONT g_fontSmall = nullptr;
 HFONT g_fontBold = nullptr;
 HBRUSH g_sidebarBrush = nullptr;
 HBRUSH g_toolbarBrush = nullptr;
+HICON g_appIconBig = nullptr;
+HICON g_appIconSmall = nullptr;
 NOTIFYICONDATAW g_nid{};
 ULONG_PTR g_gdiplusToken = 0;
 
@@ -134,28 +178,29 @@ std::string g_pane3 = "Speed: 0.00 MB/s";
 std::string g_pane4 = "Bonded: Auto";
 
 SidebarRow g_sidebarRows[] = {
-    { FilterMode::All,        L"All Downloads", RGB(0, 112, 245),   L"\u25A3", false, 0 },
-    { FilterMode::Compressed, L"Compressed",    RGB(245, 145, 25),  L"\u25A4", true,  0 },
-    { FilterMode::Documents,  L"Documents",     RGB(35, 130, 245),  L"\u25A5", true,  0 },
-    { FilterMode::Audio,      L"Audio",         RGB(175, 82, 222),  L"\u266B", true,  0 },
-    { FilterMode::Programs,   L"Programs",      RGB(45, 175, 210),  L"\u25A6", true,  0 },
-    { FilterMode::Video,      L"Video",         RGB(235, 70, 80),   L"\u25B6", true,  0 },
-    { FilterMode::Torrents,   L"Torrents",      RGB(40, 185, 85),   L"\u21D3", true,  0 },
-    { FilterMode::Unfinished, L"Unfinished",    RGB(245, 145, 25),  L"\u2193", false, 0 },
-    { FilterMode::Finished,   L"Finished",      RGB(40, 185, 85),   L"\u2713", false, 0 }
+    { FilterMode::All,        L"All Downloads", RGB(0, 112, 245),  false, 0 },
+    { FilterMode::Compressed, L"Compressed",    RGB(245, 145, 25), true,  0 },
+    { FilterMode::Documents,  L"Documents",     RGB(35, 130, 245), true,  0 },
+    { FilterMode::Audio,      L"Audio",         RGB(175, 82, 222), true,  0 },
+    { FilterMode::Programs,   L"Programs",      RGB(45, 175, 210), true,  0 },
+    { FilterMode::Video,      L"Video",         RGB(235, 70, 80),  true,  0 },
+    { FilterMode::Torrents,   L"Torrents",      RGB(40, 185, 85),  true,  0 },
+    { FilterMode::Unfinished, L"Unfinished",    RGB(245, 145, 25), false, 0 },
+    { FilterMode::Finished,   L"Finished",      RGB(40, 185, 85),  false, 0 }
 };
 
 ToolbarBtnSpec g_toolbarSpecs[] = {
-    { IDC_BTN_ADD_URL,     L"Add URL",     RGB(40, 185, 85),   L"+" },
-    { IDC_BTN_TORRENT,     L"Torrent",     RGB(145, 85, 225),  L"\u21D3" },
-    { IDC_BTN_RESUME,      L"Resume",      RGB(40, 185, 85),   L"\u25B6" },
-    { IDC_BTN_STOP,        L"Stop",        RGB(245, 120, 30),  L"\u25A0" },
-    { IDC_BTN_STOP_ALL,    L"Stop All",    RGB(225, 55, 65),   L"\u270B" },
-    { IDC_BTN_DELETE,      L"Delete",      RGB(115, 125, 140), L"\u2715" },
-    { IDC_BTN_DELETE_COMP, L"Delete C...", RGB(225, 55, 65),   L"\u232B" },
-    { IDC_BTN_OPEN_FOLDER, L"Open Folder", RGB(40, 130, 240),  L"\u25A1" },
-    { IDC_BTN_AUTOSTART,   L"Auto: ON",    RGB(40, 185, 85),   L"\u26A1" },
-    { IDC_BTN_UPDATE,      L"Updates",     RGB(40, 130, 240),  L"\u21BB" }
+    { IDC_BTN_ADD_URL,     L"Add URL",      RGB(40, 185, 85) },
+    { IDC_BTN_TORRENT,     L"Torrent",      RGB(145, 85, 225) },
+    { IDC_BTN_RESUME,      L"Resume",       RGB(40, 185, 85) },
+    { IDC_BTN_STOP,        L"Stop",         RGB(245, 120, 30) },
+    { IDC_BTN_STOP_ALL,    L"Stop All",     RGB(225, 55, 65) },
+    { IDC_BTN_DELETE,      L"Delete",       RGB(115, 125, 140) },
+    { IDC_BTN_DELETE_COMP, L"Delete Comp.", RGB(225, 55, 65) },
+    { IDC_BTN_OPEN_FOLDER, L"Open Folder",  RGB(40, 130, 240) },
+    { IDC_BTN_OPTIONS,     L"Options",      RGB(125, 95, 225) },
+    { IDC_BTN_AUTOSTART,   L"Auto: ON",     RGB(40, 185, 85) },
+    { IDC_BTN_UPDATE,      L"Updates",      RGB(40, 130, 240) }
 };
 
 std::wstring utf8_to_wide(const std::string& s) {
@@ -174,6 +219,22 @@ std::string wide_to_utf8(const std::wstring& w) {
     std::string s(static_cast<size_t>(len - 1), '\0');
     WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, s.data(), len, nullptr, nullptr);
     return s;
+}
+
+std::wstring browse_for_folder(HWND owner, const wchar_t* title) {
+    BROWSEINFOW bi{};
+    bi.hwndOwner = owner;
+    bi.lpszTitle = title;
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_USENEWUI;
+    PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
+    if (!pidl) return L"";
+    wchar_t path[MAX_PATH] = {0};
+    std::wstring result;
+    if (SHGetPathFromIDListW(pidl, path)) {
+        result = path;
+    }
+    CoTaskMemFree(pidl);
+    return result;
 }
 
 std::wstring format_size(int64_t bytes) {
@@ -259,6 +320,172 @@ void draw_round_rect(Gdiplus::Graphics& g, Gdiplus::RectF rect, float radius, co
     if (stroke) g.DrawPath(stroke, &path);
 }
 
+// Crisp GDI+ Vector Icons for Toolbar
+void draw_toolbar_vector_icon(Gdiplus::Graphics& g, int id, float cx, float cy, Gdiplus::Color col) {
+    Gdiplus::Pen pen(col, 2.2f);
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    pen.SetLineJoin(Gdiplus::LineJoinRound);
+    Gdiplus::SolidBrush br(col);
+
+    switch (id) {
+        case IDC_BTN_ADD_URL: {
+            g.DrawLine(&pen, cx - 7.0f, cy, cx + 7.0f, cy);
+            g.DrawLine(&pen, cx, cy - 7.0f, cx, cy + 7.0f);
+            break;
+        }
+        case IDC_BTN_TORRENT: {
+            // Downward arrow into tray
+            g.DrawLine(&pen, cx, cy - 7.0f, cx, cy + 3.0f);
+            g.DrawLine(&pen, cx - 4.5f, cy - 1.5f, cx, cy + 3.0f);
+            g.DrawLine(&pen, cx + 4.5f, cy - 1.5f, cx, cy + 3.0f);
+            g.DrawLine(&pen, cx - 6.5f, cy + 6.5f, cx + 6.5f, cy + 6.5f);
+            break;
+        }
+        case IDC_BTN_RESUME: {
+            Gdiplus::PointF pts[3] = {
+                { cx - 4.5f, cy - 6.5f },
+                { cx + 7.0f, cy },
+                { cx - 4.5f, cy + 6.5f }
+            };
+            g.FillPolygon(&br, pts, 3);
+            break;
+        }
+        case IDC_BTN_STOP: {
+            Gdiplus::RectF r(cx - 5.5f, cy - 5.5f, 11.0f, 11.0f);
+            draw_round_rect(g, r, 2.0f, &br);
+            break;
+        }
+        case IDC_BTN_STOP_ALL: {
+            // Octagon / double pause bars
+            Gdiplus::RectF r1(cx - 5.5f, cy - 6.0f, 4.0f, 12.0f);
+            Gdiplus::RectF r2(cx + 1.5f, cy - 6.0f, 4.0f, 12.0f);
+            draw_round_rect(g, r1, 1.5f, &br);
+            draw_round_rect(g, r2, 1.5f, &br);
+            break;
+        }
+        case IDC_BTN_DELETE:
+        case IDC_BTN_DELETE_COMP: {
+            // Trash can
+            g.DrawLine(&pen, cx - 6.5f, cy - 4.5f, cx + 6.5f, cy - 4.5f);
+            g.DrawLine(&pen, cx - 2.5f, cy - 7.0f, cx + 2.5f, cy - 7.0f);
+            Gdiplus::PointF body[4] = {
+                { cx - 5.0f, cy - 4.5f }, { cx + 5.0f, cy - 4.5f },
+                { cx + 4.0f, cy + 7.0f }, { cx - 4.0f, cy + 7.0f }
+            };
+            g.DrawPolygon(&pen, body, 4);
+            g.DrawLine(&pen, cx - 1.5f, cy - 1.5f, cx - 1.5f, cy + 4.0f);
+            g.DrawLine(&pen, cx + 1.5f, cy - 1.5f, cx + 1.5f, cy + 4.0f);
+            break;
+        }
+        case IDC_BTN_OPEN_FOLDER: {
+            // Folder outline
+            Gdiplus::PointF pts[6] = {
+                { cx - 7.5f, cy - 5.5f }, { cx - 2.0f, cy - 5.5f },
+                { cx, cy - 3.0f }, { cx + 7.5f, cy - 3.0f },
+                { cx + 7.5f, cy + 6.0f }, { cx - 7.5f, cy + 6.0f }
+            };
+            g.FillPolygon(&br, pts, 6);
+            break;
+        }
+        case IDC_BTN_OPTIONS: {
+            // Gear cog
+            Gdiplus::Pen gpen(col, 2.4f);
+            g.DrawEllipse(&gpen, cx - 4.5f, cy - 4.5f, 9.0f, 9.0f);
+            for (int a = 0; a < 8; ++a) {
+                float rad = a * 3.14159f / 4.0f;
+                g.DrawLine(&pen, cx + cosf(rad) * 5.2f, cy + sinf(rad) * 5.2f,
+                           cx + cosf(rad) * 7.8f, cy + sinf(rad) * 7.8f);
+            }
+            break;
+        }
+        case IDC_BTN_AUTOSTART: {
+            // Lightning bolt
+            Gdiplus::PointF pts[6] = {
+                { cx + 1.5f, cy - 8.0f }, { cx - 5.5f, cy + 0.5f },
+                { cx - 0.5f, cy + 0.5f }, { cx - 2.5f, cy + 8.0f },
+                { cx + 5.5f, cy - 0.5f }, { cx + 0.5f, cy - 0.5f }
+            };
+            g.FillPolygon(&br, pts, 6);
+            break;
+        }
+        case IDC_BTN_UPDATE: {
+            // Circular refresh arrow
+            g.DrawArc(&pen, cx - 6.0f, cy - 6.0f, 12.0f, 12.0f, 30.0f, 290.0f);
+            g.DrawLine(&pen, cx + 5.0f, cy - 5.5f, cx + 5.5f, cy - 1.0f);
+            g.DrawLine(&pen, cx + 5.0f, cy - 5.5f, cx + 1.0f, cy - 4.5f);
+            break;
+        }
+    }
+}
+
+// Crisp GDI+ Vector Icons for Sidebar Categories
+void draw_sidebar_vector_icon(Gdiplus::Graphics& g, FilterMode f, float cx, float cy, Gdiplus::Color col) {
+    Gdiplus::Pen pen(col, 1.6f);
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    Gdiplus::SolidBrush br(col);
+
+    switch (f) {
+        case FilterMode::All: {
+            Gdiplus::RectF r(cx - 4.5f, cy - 3.5f, 9.0f, 7.0f);
+            draw_round_rect(g, r, 1.5f, &br);
+            break;
+        }
+        case FilterMode::Compressed: {
+            Gdiplus::RectF r(cx - 4.0f, cy - 4.5f, 8.0f, 9.0f);
+            draw_round_rect(g, r, 1.2f, nullptr, &pen);
+            g.DrawLine(&pen, cx, cy - 4.5f, cx, cy + 4.5f);
+            break;
+        }
+        case FilterMode::Documents: {
+            Gdiplus::RectF r(cx - 3.8f, cy - 4.5f, 7.6f, 9.0f);
+            draw_round_rect(g, r, 1.0f, nullptr, &pen);
+            g.DrawLine(&pen, cx - 1.8f, cy - 1.5f, cx + 1.8f, cy - 1.5f);
+            g.DrawLine(&pen, cx - 1.8f, cy + 1.5f, cx + 1.8f, cy + 1.5f);
+            break;
+        }
+        case FilterMode::Audio: {
+            g.FillEllipse(&br, cx - 3.5f, cy + 1.0f, 3.5f, 3.5f);
+            g.DrawLine(&pen, cx - 0.5f, cy + 2.5f, cx - 0.5f, cy - 4.0f);
+            g.DrawLine(&pen, cx - 0.5f, cy - 4.0f, cx + 3.5f, cy - 2.5f);
+            break;
+        }
+        case FilterMode::Programs: {
+            Gdiplus::RectF r(cx - 4.0f, cy - 4.0f, 8.0f, 8.0f);
+            draw_round_rect(g, r, 1.5f, nullptr, &pen);
+            g.DrawLine(&pen, cx - 4.0f, cy - 1.0f, cx + 4.0f, cy - 1.0f);
+            break;
+        }
+        case FilterMode::Video: {
+            Gdiplus::PointF pts[3] = {
+                { cx - 2.5f, cy - 3.8f },
+                { cx + 4.2f, cy },
+                { cx - 2.5f, cy + 3.8f }
+            };
+            g.FillPolygon(&br, pts, 3);
+            break;
+        }
+        case FilterMode::Torrents: {
+            g.DrawLine(&pen, cx, cy - 4.0f, cx, cy + 3.5f);
+            g.DrawLine(&pen, cx - 3.0f, cy + 0.5f, cx, cy + 3.5f);
+            g.DrawLine(&pen, cx + 3.0f, cy + 0.5f, cx, cy + 3.5f);
+            break;
+        }
+        case FilterMode::Unfinished: {
+            g.DrawLine(&pen, cx, cy - 4.0f, cx, cy + 3.0f);
+            g.DrawLine(&pen, cx - 2.8f, cy + 0.5f, cx, cy + 3.0f);
+            g.DrawLine(&pen, cx + 2.8f, cy + 0.5f, cx, cy + 3.0f);
+            break;
+        }
+        case FilterMode::Finished: {
+            g.DrawLine(&pen, cx - 3.5f, cy, cx - 0.8f, cy + 3.0f);
+            g.DrawLine(&pen, cx - 0.8f, cy + 3.0f, cx + 4.0f, cy - 3.0f);
+            break;
+        }
+    }
+}
+
 // IDM-style Popout Progress Window
 struct PopoutState {
     HWND hwnd{nullptr};
@@ -270,6 +497,8 @@ struct PopoutState {
 std::unordered_map<std::string, PopoutState> g_popouts;
 
 void open_popout_window(const std::string& dlId);
+void refresh_downloads_ui(bool forceReload);
+void update_autostart_button_label();
 
 void update_popout_window(PopoutState& st) {
     if (!st.hwnd || !IsWindow(st.hwnd) || !g_orchestrator) return;
@@ -392,7 +621,6 @@ LRESULT CALLBACK PopoutWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     DrawTextW(mem, vals[r].c_str(), -1, &vrc, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
                 }
 
-                // Progress bar
                 Gdiplus::Graphics g(mem);
                 g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
                 Gdiplus::RectF track(20.0f, 164.0f, 488.0f, 18.0f);
@@ -477,7 +705,8 @@ void open_popout_window(const std::string& dlId) {
         wc.lpfnWndProc = PopoutWndProc;
         wc.hInstance = GetModuleHandleW(nullptr);
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        wc.hIcon = g_appIconBig ? g_appIconBig : LoadIconW(nullptr, IDI_APPLICATION);
+        wc.hIconSm = g_appIconSmall ? g_appIconSmall : wc.hIcon;
         wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
         wc.lpszClassName = L"UDMPopoutWindow";
         RegisterClassExW(&wc);
@@ -495,13 +724,248 @@ void open_popout_window(const std::string& dlId) {
     update_popout_window(g_popouts[dlId]);
 }
 
+// Options / Settings Window
+void show_options_dialog(HWND parent) {
+    if (!g_orchestrator) return;
+    static bool reg = false;
+    if (!reg) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+            switch (msg) {
+                case WM_CREATE: {
+                    auto s = g_orchestrator->get_settings();
+                    auto mkLbl = [&](const wchar_t* text, int x, int y, int w) {
+                        HWND h = CreateWindowW(L"STATIC", text, WS_CHILD | WS_VISIBLE, x, y, w, 20, hwnd, nullptr, nullptr, nullptr);
+                        if (g_fontRegular) SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontRegular), TRUE);
+                    };
+                    mkLbl(L"Default Download Folder:", 18, 18, 170);
+                    HWND dirEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", utf8_to_wide(s.default_download_dir).c_str(),
+                                                   WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 195, 16, 250, 24,
+                                                   hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_DIR)), nullptr, nullptr);
+                    HWND brBtn = CreateWindowW(L"BUTTON", L"Browse...", WS_CHILD | WS_VISIBLE, 452, 15, 76, 26,
+                                               hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_BROWSE)), nullptr, nullptr);
+
+                    mkLbl(L"Max Connections:", 18, 54, 170);
+                    HWND connCombo = CreateWindowW(L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST,
+                                                   195, 50, 120, 160, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_MAXCONN)), nullptr, nullptr);
+                    const wchar_t* connOpts[] = { L"Auto", L"4", L"8", L"16", L"32" };
+                    for (const auto* o : connOpts) SendMessageW(connCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(o));
+                    int connSel = (s.max_connections == 4) ? 1 : (s.max_connections == 8) ? 2 : (s.max_connections == 16) ? 3 : (s.max_connections == 32) ? 4 : 0;
+                    SendMessageW(connCombo, CB_SETCURSEL, connSel, 0);
+
+                    auto mkChk = [&](int id, const wchar_t* text, int y, bool checked) {
+                        HWND c = CreateWindowW(L"BUTTON", text, WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+                                               18, y, 480, 22, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(id)), nullptr, nullptr);
+                        if (g_fontRegular) SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontRegular), TRUE);
+                        SendMessageW(c, BM_SETCHECK, checked ? BST_CHECKED : BST_UNCHECKED, 0);
+                    };
+                    mkChk(IDC_OPT_AUTOSTART,   L"Auto-Start Downloads without confirmation dialog", 90, s.auto_start_downloads);
+                    mkChk(IDC_OPT_AUTOSUGGEST, L"Automatically organize downloads into category subfolders", 118, s.auto_suggest_folder);
+                    mkChk(IDC_OPT_AUTORETRY,   L"Automatically retry failed segments", 146, s.auto_retry_failed);
+                    mkChk(IDC_OPT_AUTOREMOVE,  L"Remove completed items from list automatically", 174, s.auto_remove_completed);
+
+                    mkLbl(L"Streaming Extraction:", 18, 212, 170);
+                    HWND methCombo = CreateWindowW(L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST,
+                                                   195, 208, 140, 120, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_METHOD)), nullptr, nullptr);
+                    SendMessageW(methCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"auto"));
+                    SendMessageW(methCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"direct"));
+                    SendMessageW(methCombo, CB_SETCURSEL, (s.streaming_method == "direct") ? 1 : 0, 0);
+
+                    mkLbl(L"Preferred Quality:", 18, 248, 170);
+                    HWND qualCombo = CreateWindowW(L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST,
+                                                   195, 244, 140, 160, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_QUALITY)), nullptr, nullptr);
+                    const wchar_t* quals[] = { L"best", L"1080p", L"720p", L"480p", L"audio_only" };
+                    int qSel = 0;
+                    for (int qi = 0; qi < 5; ++qi) {
+                        SendMessageW(qualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(quals[qi]));
+                        if (utf8_to_wide(s.streaming_quality) == quals[qi]) qSel = qi;
+                    }
+                    SendMessageW(qualCombo, CB_SETCURSEL, qSel, 0);
+
+                    HWND updBtn = CreateWindowW(L"BUTTON", L"Check for Updates", WS_CHILD | WS_VISIBLE,
+                                                18, 294, 140, 30, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_CHECKUPD)), nullptr, nullptr);
+                    HWND saveBtn = CreateWindowW(L"BUTTON", L"Save Settings", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+                                                 322, 294, 110, 30, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_SAVE)), nullptr, nullptr);
+                    HWND cancelBtn = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE,
+                                                   438, 294, 90, 30, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_OPT_CANCEL)), nullptr, nullptr);
+
+                    if (g_fontRegular) {
+                        for (HWND h : { dirEdit, brBtn, connCombo, methCombo, qualCombo, updBtn, saveBtn, cancelBtn }) {
+                            SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontRegular), TRUE);
+                        }
+                    }
+                    return 0;
+                }
+                case WM_COMMAND: {
+                    int id = LOWORD(wp);
+                    if (id == IDC_OPT_BROWSE) {
+                        std::wstring picked = browse_for_folder(hwnd, L"Select Default Download Folder");
+                        if (!picked.empty()) {
+                            SetWindowTextW(GetDlgItem(hwnd, IDC_OPT_DIR), picked.c_str());
+                        }
+                    } else if (id == IDC_OPT_CHECKUPD) {
+                        PostMessageW(g_hwnd, WM_COMMAND, IDC_BTN_UPDATE, 0);
+                    } else if (id == IDC_OPT_SAVE) {
+                        auto s = g_orchestrator->get_settings();
+                        wchar_t dirBuf[MAX_PATH] = {0};
+                        GetWindowTextW(GetDlgItem(hwnd, IDC_OPT_DIR), dirBuf, MAX_PATH);
+                        if (wcslen(dirBuf) > 0) s.default_download_dir = wide_to_utf8(dirBuf);
+
+                        int connIdx = static_cast<int>(SendMessageW(GetDlgItem(hwnd, IDC_OPT_MAXCONN), CB_GETCURSEL, 0, 0));
+                        int connVals[] = { 0, 4, 8, 16, 32 };
+                        if (connIdx >= 0 && connIdx < 5) s.max_connections = connVals[connIdx];
+
+                        s.auto_start_downloads = (SendMessageW(GetDlgItem(hwnd, IDC_OPT_AUTOSTART), BM_GETCHECK, 0, 0) == BST_CHECKED);
+                        s.auto_suggest_folder  = (SendMessageW(GetDlgItem(hwnd, IDC_OPT_AUTOSUGGEST), BM_GETCHECK, 0, 0) == BST_CHECKED);
+                        s.auto_retry_failed    = (SendMessageW(GetDlgItem(hwnd, IDC_OPT_AUTORETRY), BM_GETCHECK, 0, 0) == BST_CHECKED);
+                        s.auto_remove_completed = (SendMessageW(GetDlgItem(hwnd, IDC_OPT_AUTOREMOVE), BM_GETCHECK, 0, 0) == BST_CHECKED);
+
+                        int mIdx = static_cast<int>(SendMessageW(GetDlgItem(hwnd, IDC_OPT_METHOD), CB_GETCURSEL, 0, 0));
+                        s.streaming_method = (mIdx == 1) ? "direct" : "auto";
+
+                        const char* qVals[] = { "best", "1080p", "720p", "480p", "audio_only" };
+                        int qIdx = static_cast<int>(SendMessageW(GetDlgItem(hwnd, IDC_OPT_QUALITY), CB_GETCURSEL, 0, 0));
+                        if (qIdx >= 0 && qIdx < 5) s.streaming_quality = qVals[qIdx];
+
+                        g_orchestrator->save_settings(s);
+                        update_autostart_button_label();
+                        DestroyWindow(hwnd);
+                    } else if (id == IDC_OPT_CANCEL) {
+                        DestroyWindow(hwnd);
+                    }
+                    return 0;
+                }
+                case WM_CLOSE:
+                    DestroyWindow(hwnd);
+                    return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        };
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hIcon = g_appIconBig ? g_appIconBig : LoadIconW(nullptr, IDI_APPLICATION);
+        wc.hIconSm = g_appIconSmall ? g_appIconSmall : wc.hIcon;
+        wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+        wc.lpszClassName = L"UDMOptionsDialog";
+        RegisterClassExW(&wc);
+        reg = true;
+    }
+    RECT rc{};
+    GetWindowRect(parent, &rc);
+    int x = rc.left + (rc.right - rc.left - 560) / 2;
+    int y = rc.top + (rc.bottom - rc.top - 380) / 2;
+    CreateWindowExW(WS_EX_DLGMODALFRAME, L"UDMOptionsDialog", L"UDM Options & Preferences",
+                    WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                    x, y, 560, 380, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
+}
+
+// Download Confirmation Dialog (shown when Auto-Start is OFF)
+void show_confirm_dialog(HWND parent, PendingConfirmData* data) {
+    static bool reg = false;
+    if (!reg) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+            auto* p = reinterpret_cast<PendingConfirmData*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+            switch (msg) {
+                case WM_CREATE: {
+                    auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+                    p = reinterpret_cast<PendingConfirmData*>(cs->lpCreateParams);
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(p));
+
+                    auto mkLbl = [&](const wchar_t* txt, int x, int y, int w) {
+                        HWND h = CreateWindowW(L"STATIC", txt, WS_CHILD | WS_VISIBLE, x, y, w, 20, hwnd, nullptr, nullptr, nullptr);
+                        if (g_fontRegular) SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontRegular), TRUE);
+                    };
+                    mkLbl(L"URL:", 16, 16, 70);
+                    mkLbl(utf8_to_wide(p->url).c_str(), 94, 16, 420);
+                    mkLbl(L"File Name:", 16, 46, 70);
+                    HWND fnEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", utf8_to_wide(p->filename).c_str(),
+                                                  WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 94, 43, 420, 24,
+                                                  hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_CONF_FN)), nullptr, nullptr);
+                    mkLbl(L"Save To:", 16, 78, 70);
+                    HWND dirEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", utf8_to_wide(p->destDir).c_str(),
+                                                   WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 94, 75, 336, 24,
+                                                   hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_CONF_DIR)), nullptr, nullptr);
+                    HWND brBtn = CreateWindowW(L"BUTTON", L"Browse...", WS_CHILD | WS_VISIBLE, 436, 74, 78, 26,
+                                               hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_CONF_BROWSE)), nullptr, nullptr);
+                    HWND startBtn = CreateWindowW(L"BUTTON", L"Start Download", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+                                                  194, 118, 124, 30, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_CONF_START)), nullptr, nullptr);
+                    HWND laterBtn = CreateWindowW(L"BUTTON", L"Download Later", WS_CHILD | WS_VISIBLE,
+                                                  324, 118, 112, 30, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_CONF_LATER)), nullptr, nullptr);
+                    HWND cancelBtn = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE,
+                                                   442, 118, 72, 30, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_CONF_CANCEL)), nullptr, nullptr);
+                    if (g_fontRegular) {
+                        for (HWND h : { fnEdit, dirEdit, brBtn, startBtn, laterBtn, cancelBtn }) {
+                            SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontRegular), TRUE);
+                        }
+                    }
+                    return 0;
+                }
+                case WM_COMMAND: {
+                    int id = LOWORD(wp);
+                    if (!p || !g_orchestrator) break;
+                    if (id == IDC_CONF_BROWSE) {
+                        std::wstring picked = browse_for_folder(hwnd, L"Select Destination Folder");
+                        if (!picked.empty()) SetWindowTextW(GetDlgItem(hwnd, IDC_CONF_DIR), picked.c_str());
+                    } else if (id == IDC_CONF_START || id == IDC_CONF_LATER) {
+                        wchar_t fnBuf[MAX_PATH] = {0}, dirBuf[MAX_PATH] = {0};
+                        GetWindowTextW(GetDlgItem(hwnd, IDC_CONF_FN), fnBuf, MAX_PATH);
+                        GetWindowTextW(GetDlgItem(hwnd, IDC_CONF_DIR), dirBuf, MAX_PATH);
+                        std::string fn = wcslen(fnBuf) > 0 ? wide_to_utf8(fnBuf) : p->filename;
+                        std::string dir = wcslen(dirBuf) > 0 ? wide_to_utf8(dirBuf) : p->destDir;
+                        if (id == IDC_CONF_START) {
+                            g_orchestrator->commit_download(p->id, fn, dir);
+                            open_popout_window(p->id);
+                        } else {
+                            g_orchestrator->download_later(p->id, fn, dir);
+                        }
+                        refresh_downloads_ui(true);
+                        DestroyWindow(hwnd);
+                    } else if (id == IDC_CONF_CANCEL) {
+                        g_orchestrator->discard_download(p->id);
+                        refresh_downloads_ui(true);
+                        DestroyWindow(hwnd);
+                    }
+                    return 0;
+                }
+                case WM_DESTROY:
+                    delete p;
+                    return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        };
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hIcon = g_appIconBig ? g_appIconBig : LoadIconW(nullptr, IDI_APPLICATION);
+        wc.hIconSm = g_appIconSmall ? g_appIconSmall : wc.hIcon;
+        wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+        wc.lpszClassName = L"UDMConfirmDialog";
+        RegisterClassExW(&wc);
+        reg = true;
+    }
+    RECT rc{};
+    GetWindowRect(parent, &rc);
+    int x = rc.left + (rc.right - rc.left - 540) / 2;
+    int y = rc.top + (rc.bottom - rc.top - 195) / 2;
+    CreateWindowExW(WS_EX_DLGMODALFRAME, L"UDMConfirmDialog", L"Download File Info",
+                    WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                    x, y, 540, 195, parent, nullptr, GetModuleHandleW(nullptr), data);
+}
+
 void update_autostart_button_label() {
     if (!g_orchestrator) return;
     auto settings = g_orchestrator->get_settings();
-    g_toolbarSpecs[8].label = settings.auto_start_downloads ? L"Auto: ON" : L"Auto: OFF";
-    g_toolbarSpecs[8].accentColor = settings.auto_start_downloads ? RGB(40, 185, 85) : RGB(130, 140, 155);
-    if (g_toolbarBtns.size() > 8 && g_toolbarBtns[8]) {
-        InvalidateRect(g_toolbarBtns[8], nullptr, TRUE);
+    for (size_t i = 0; i < std::size(g_toolbarSpecs); ++i) {
+        if (g_toolbarSpecs[i].id == IDC_BTN_AUTOSTART) {
+            g_toolbarSpecs[i].label = settings.auto_start_downloads ? L"Auto: ON" : L"Auto: OFF";
+            g_toolbarSpecs[i].accentColor = settings.auto_start_downloads ? RGB(40, 185, 85) : RGB(130, 140, 155);
+            if (i < g_toolbarBtns.size() && g_toolbarBtns[i]) {
+                InvalidateRect(g_toolbarBtns[i], nullptr, TRUE);
+            }
+            break;
+        }
     }
 }
 
@@ -513,7 +977,29 @@ bool matches_filter(const turbobond::DownloadRecord& dl, FilterMode f) {
     return static_cast<int>(cat) == static_cast<int>(f);
 }
 
-void refresh_downloads_ui(bool forceReload = false) {
+void update_status_bar_text(int64_t total_speed, int active_count, bool forcePaint) {
+    double mb_s = static_cast<double>(total_speed) / (1024.0 * 1024.0);
+    char b1[64], b2[64], b3[64];
+    snprintf(b1, sizeof(b1), "Total: %zu files", g_allDownloads.size());
+    snprintf(b2, sizeof(b2), "Active: %d downloading", active_count);
+    snprintf(b3, sizeof(b3), "Speed: %.2f MB/s", mb_s);
+    if (forcePaint || g_pane1 != b1 || g_pane2 != b2 || g_pane3 != b3) {
+        g_pane1 = b1;
+        g_pane2 = b2;
+        g_pane3 = b3;
+        auto adapters = g_orchestrator ? g_orchestrator->get_adapters() : std::vector<turbobond::NetworkAdapter>{};
+        if (adapters.size() >= 2) {
+            g_pane4 = "Bonded: " + adapters[0].name + " + " + adapters[1].name + " (Multi-NIC)";
+        } else if (adapters.size() == 1) {
+            g_pane4 = "Bonded: " + adapters[0].name + " (Active)";
+        } else {
+            g_pane4 = "Bonded: Default Route";
+        }
+        if (g_statusBar) InvalidateRect(g_statusBar, nullptr, FALSE);
+    }
+}
+
+void refresh_downloads_ui(bool forceReload) {
     if (!g_orchestrator || !g_listView) return;
     g_allDownloads = g_orchestrator->get_all_downloads();
 
@@ -531,7 +1017,6 @@ void refresh_downloads_ui(bool forceReload = false) {
         }
     }
 
-    // Recompute sidebar counts
     int counts[9] = {0};
     int64_t total_speed = 0;
     int active_count = 0;
@@ -554,6 +1039,8 @@ void refresh_downloads_ui(bool forceReload = false) {
     if (sidebarChanged && g_sidebar) {
         InvalidateRect(g_sidebar, nullptr, FALSE);
     }
+
+    update_status_bar_text(total_speed, active_count, forceReload);
 
     std::vector<turbobond::DownloadRecord> filtered;
     filtered.reserve(g_allDownloads.size());
@@ -586,27 +1073,6 @@ void refresh_downloads_ui(bool forceReload = false) {
             }
         }
     }
-
-    double mb_s = static_cast<double>(total_speed) / (1024.0 * 1024.0);
-    char b1[64], b2[64], b3[64];
-    snprintf(b1, sizeof(b1), "Total: %zu files", g_allDownloads.size());
-    snprintf(b2, sizeof(b2), "Active: %d downloading", active_count);
-    snprintf(b3, sizeof(b3), "Speed: %.2f MB/s", mb_s);
-    if (g_pane1 != b1 || g_pane2 != b2 || g_pane3 != b3) {
-        g_pane1 = b1;
-        g_pane2 = b2;
-        g_pane3 = b3;
-        auto adapters = g_orchestrator->get_adapters();
-        if (adapters.size() >= 2) {
-            g_pane4 = "Bonded: " + adapters[0].name + " + " + adapters[1].name + " (Multi-NIC)";
-        } else if (adapters.size() == 1) {
-            g_pane4 = "Bonded: " + adapters[0].name + " (Active)";
-        } else {
-            g_pane4 = "Bonded: Default Route";
-        }
-        if (g_statusBar) InvalidateRect(g_statusBar, nullptr, FALSE);
-    }
-
     if (!changed) return;
 
     int selected_idx = ListView_GetNextItem(g_listView, -1, LVNI_SELECTED);
@@ -669,7 +1135,8 @@ void show_add_url_dialog(HWND parent, const wchar_t* titleText, const wchar_t* p
 
     static bool reg = false;
     if (!reg) {
-        WNDCLASSW wc{};
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
             switch (msg) {
                 case WM_CREATE: {
@@ -732,9 +1199,12 @@ void show_add_url_dialog(HWND parent, const wchar_t* titleText, const wchar_t* p
             return DefWindowProcW(hwnd, msg, wp, lp);
         };
         wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hIcon = g_appIconBig ? g_appIconBig : LoadIconW(nullptr, IDI_APPLICATION);
+        wc.hIconSm = g_appIconSmall ? g_appIconSmall : wc.hIcon;
         wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
         wc.lpszClassName = L"UDMAddUrlDialog";
-        RegisterClassW(&wc);
+        RegisterClassExW(&wc);
         reg = true;
     }
 
@@ -748,21 +1218,25 @@ void show_add_url_dialog(HWND parent, const wchar_t* titleText, const wchar_t* p
 }
 
 void layout_controls(int width, int height) {
-    int btnX = 10;
+    int btnX = 8;
+    const int btnW = 76;
     for (size_t i = 0; i < g_toolbarBtns.size(); ++i) {
         if (g_toolbarBtns[i]) {
-            MoveWindow(g_toolbarBtns[i], btnX, 6, 72, TOOLBAR_H - 12, TRUE);
+            MoveWindow(g_toolbarBtns[i], btnX, 6, btnW, TOOLBAR_H - 12, TRUE);
         }
-        btnX += 76;
+        btnX += btnW + 2;
     }
     if (g_searchBox) {
-        int sw = std::max(140, std::min(230, width - btnX - 18));
-        int sx = std::max(btnX + 8, width - sw - 14);
-        MoveWindow(g_searchBox, sx, 22, sw, 26, TRUE);
+        int sw = std::max(140, std::min(220, width - btnX - 18));
+        int sx = std::max(btnX + 8, width - sw - 12);
+        MoveWindow(g_searchBox, sx, 23, sw, 26, TRUE);
     }
     int bodyH = std::max(100, height - TOOLBAR_H - STATUSBAR_H);
+    if (g_sidebarHdr) {
+        MoveWindow(g_sidebarHdr, 0, TOOLBAR_H, SIDEBAR_W, SIDEBAR_HDR_H, TRUE);
+    }
     if (g_sidebar) {
-        MoveWindow(g_sidebar, 0, TOOLBAR_H, SIDEBAR_W, bodyH, TRUE);
+        MoveWindow(g_sidebar, 0, TOOLBAR_H + SIDEBAR_HDR_H, SIDEBAR_W, std::max(40, bodyH - SIDEBAR_HDR_H), TRUE);
     }
     if (g_listView) {
         MoveWindow(g_listView, SIDEBAR_W, TOOLBAR_H, std::max(100, width - SIDEBAR_W), bodyH, TRUE);
@@ -771,6 +1245,7 @@ void layout_controls(int width, int height) {
         MoveWindow(g_statusBar, 0, height - STATUSBAR_H, width, STATUSBAR_H, TRUE);
         int parts[] = { 160, 340, 510, -1 };
         SendMessageW(g_statusBar, SB_SETPARTS, 4, reinterpret_cast<LPARAM>(parts));
+        InvalidateRect(g_statusBar, nullptr, FALSE);
     }
 }
 
@@ -796,18 +1271,16 @@ void draw_toolbar_button(const DRAWITEMSTRUCT* dis) {
     float cx = (rc.left + rc.right) / 2.0f;
     float r = 16.0f;
     float cy = rc.top + 22.0f;
-    Gdiplus::SolidBrush circleBr(Gdiplus::Color(GetRValue(spec->accentColor), GetGValue(spec->accentColor), GetBValue(spec->accentColor)));
+    Gdiplus::Color accent(GetRValue(spec->accentColor), GetGValue(spec->accentColor), GetBValue(spec->accentColor));
+    Gdiplus::SolidBrush circleBr(accent);
     g.FillEllipse(&circleBr, cx - r, cy - r, r * 2.0f, r * 2.0f);
 
-    SetBkMode(hdc, TRANSPARENT);
-    SelectObject(hdc, g_fontBold);
-    SetTextColor(hdc, RGB(255, 255, 255));
-    RECT iconRc{ static_cast<int>(cx - r), static_cast<int>(cy - r), static_cast<int>(cx + r), static_cast<int>(cy + r) };
-    DrawTextW(hdc, spec->glyph, -1, &iconRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    draw_toolbar_vector_icon(g, id, cx, cy, Gdiplus::Color(255, 255, 255));
 
+    SetBkMode(hdc, TRANSPARENT);
     SelectObject(hdc, g_fontSmall);
     SetTextColor(hdc, RGB(45, 50, 60));
-    RECT txtRc{ rc.left + 2, rc.top + 42, rc.right - 2, rc.bottom - 2 };
+    RECT txtRc{ rc.left + 1, rc.top + 43, rc.right - 1, rc.bottom - 1 };
     DrawTextW(hdc, spec->label, -1, &txtRc, DT_CENTER | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 
@@ -834,22 +1307,21 @@ void draw_sidebar_item(const DRAWITEMSTRUCT* dis) {
     }
 
     int leftPad = row.indented ? 30 : 16;
+    float iconCx = static_cast<float>(leftPad) + 8.0f;
+    float iconCy = static_cast<float>(rc.top) + 16.0f;
     Gdiplus::SolidBrush icBr(selected ? Gdiplus::Color(255, 255, 255)
                                      : Gdiplus::Color(GetRValue(row.iconColor), GetGValue(row.iconColor), GetBValue(row.iconColor)));
-    g.FillEllipse(&icBr, static_cast<float>(leftPad), static_cast<float>(rc.top + 8), 16.0f, 16.0f);
+    g.FillEllipse(&icBr, iconCx - 9.0f, iconCy - 9.0f, 18.0f, 18.0f);
+
+    draw_sidebar_vector_icon(g, row.filter, iconCx, iconCy,
+                             selected ? Gdiplus::Color(0, 102, 255) : Gdiplus::Color(255, 255, 255));
 
     SetBkMode(hdc, TRANSPARENT);
-    SelectObject(hdc, g_fontSmall);
-    SetTextColor(hdc, selected ? RGB(0, 102, 255) : RGB(255, 255, 255));
-    RECT grc{ leftPad, rc.top + 8, leftPad + 16, rc.top + 24 };
-    DrawTextW(hdc, row.glyph, -1, &grc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
     SelectObject(hdc, selected ? g_fontSemibold : g_fontRegular);
     SetTextColor(hdc, selected ? RGB(255, 255, 255) : RGB(38, 42, 50));
-    RECT lrc{ leftPad + 24, rc.top, rc.right - 46, rc.bottom };
+    RECT lrc{ leftPad + 25, rc.top, rc.right - 46, rc.bottom };
     DrawTextW(hdc, row.label, -1, &lrc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-    // Count pill badge
     Gdiplus::RectF badge(static_cast<float>(rc.right - 42), static_cast<float>(rc.top + 7), 26.0f, 18.0f);
     Gdiplus::SolidBrush badgeBr(selected ? Gdiplus::Color(55, 138, 255) : Gdiplus::Color(224, 227, 232));
     draw_round_rect(g, badge, 9.0f, &badgeBr);
@@ -871,7 +1343,7 @@ LRESULT handle_listview_custom_draw(NMLVCUSTOMDRAW* cd) {
         case CDDS_SUBITEM | CDDS_ITEMPREPAINT: {
             int row = static_cast<int>(cd->nmcd.dwItemSpec);
             int col = cd->iSubItem;
-            bool isSelected = ListView_GetItemState(g_listView, row, LVIS_SELECTED) & LVIS_SELECTED;
+            bool isSelected = (ListView_GetItemState(g_listView, row, LVIS_SELECTED) & LVIS_SELECTED) != 0;
 
             cd->clrTextBk = isSelected ? RGB(0, 102, 235) : ((row % 2 == 1) ? RGB(247, 248, 250) : RGB(255, 255, 255));
             cd->clrText = isSelected ? RGB(255, 255, 255) : RGB(32, 36, 44);
@@ -944,7 +1416,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
             for (const auto& spec : g_toolbarSpecs) {
                 HWND b = CreateWindowW(L"BUTTON", spec.label, WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-                                       0, 0, 72, TOOLBAR_H - 12, hwnd,
+                                       0, 0, 76, TOOLBAR_H - 12, hwnd,
                                        reinterpret_cast<HMENU>(static_cast<intptr_t>(spec.id)), nullptr, nullptr);
                 g_toolbarBtns.push_back(b);
             }
@@ -957,9 +1429,15 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SendMessageW(g_searchBox, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontRegular), TRUE);
             SendMessageW(g_searchBox, 0x1501 /* EM_SETCUEBANNER */, FALSE, reinterpret_cast<LPARAM>(L"Search downloads..."));
 
+            g_sidebarHdr = CreateWindowW(L"STATIC", L"   CATEGORIES",
+                                         WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
+                                         0, TOOLBAR_H, SIDEBAR_W, SIDEBAR_HDR_H, hwnd,
+                                         reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_SIDEBAR_HDR)), nullptr, nullptr);
+            SendMessageW(g_sidebarHdr, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontSmall), TRUE);
+
             g_sidebar = CreateWindowW(L"LISTBOX", L"",
                                       WS_CHILD | WS_VISIBLE | LBS_OWNERDRAWFIXED | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
-                                      0, TOOLBAR_H, SIDEBAR_W, 480, hwnd,
+                                      0, TOOLBAR_H + SIDEBAR_HDR_H, SIDEBAR_W, 450, hwnd,
                                       reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_SIDEBAR)), nullptr, nullptr);
             SendMessageW(g_sidebar, LB_SETITEMHEIGHT, 0, 32);
             for (int i = 0; i < 9; ++i) {
@@ -1004,7 +1482,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_nid.uID = 1;
             g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
             g_nid.uCallbackMessage = WM_TRAYICON;
-            g_nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+            g_nid.hIcon = g_appIconSmall ? g_appIconSmall : LoadIconW(nullptr, IDI_APPLICATION);
             wcscpy_s(g_nid.szTip, L"Universal Download Manager (UDM)");
             Shell_NotifyIconW(NIM_ADD, &g_nid);
 
@@ -1028,6 +1506,13 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             EndPaint(hwnd, &ps);
             return 0;
         }
+        case WM_CTLCOLORSTATIC:
+            if (reinterpret_cast<HWND>(lp) == g_sidebarHdr) {
+                SetBkColor(reinterpret_cast<HDC>(wp), RGB(243, 244, 246));
+                SetTextColor(reinterpret_cast<HDC>(wp), RGB(115, 122, 134));
+                return reinterpret_cast<LRESULT>(g_sidebarBrush);
+            }
+            break;
         case WM_CTLCOLORLISTBOX:
             if (reinterpret_cast<HWND>(lp) == g_sidebar) {
                 return reinterpret_cast<LRESULT>(g_sidebarBrush);
@@ -1070,6 +1555,26 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     open_popout_window(g_displayed[sel].id);
                 }
             }
+            if (nm->idFrom == IDC_LISTVIEW && nm->code == NM_RCLICK) {
+                int sel = ListView_GetNextItem(g_listView, -1, LVNI_SELECTED);
+                if (sel >= 0 && sel < static_cast<int>(g_displayed.size())) {
+                    POINT pt{};
+                    GetCursorPos(&pt);
+                    HMENU ctx = CreatePopupMenu();
+                    AppendMenuW(ctx, MF_STRING, IDM_CTX_OPEN_FILE, L"Open File");
+                    AppendMenuW(ctx, MF_STRING, IDM_CTX_OPEN_FOLDER, L"Open Containing Folder");
+                    AppendMenuW(ctx, MF_SEPARATOR, 0, nullptr);
+                    AppendMenuW(ctx, MF_STRING, IDM_CTX_RESUME, L"Resume");
+                    AppendMenuW(ctx, MF_STRING, IDM_CTX_PAUSE, L"Pause");
+                    AppendMenuW(ctx, MF_STRING, IDM_CTX_RESTART, L"Restart Download");
+                    AppendMenuW(ctx, MF_SEPARATOR, 0, nullptr);
+                    AppendMenuW(ctx, MF_STRING, IDM_CTX_COPY_URL, L"Copy URL");
+                    AppendMenuW(ctx, MF_STRING, IDM_CTX_DELETE, L"Delete from List");
+                    AppendMenuW(ctx, MF_STRING, IDM_CTX_DELETE_FILE, L"Delete with File on Disk");
+                    TrackPopupMenu(ctx, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
+                    DestroyMenu(ctx);
+                }
+            }
             break;
         }
         case WM_SIZE:
@@ -1078,11 +1583,16 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_TIMER:
             if (wp == TIMER_REFRESH_ID) refresh_downloads_ui(false);
             return 0;
-        case WM_NEW_DL_REQUEST:
+        case WM_NEW_DL_REQUEST: {
+            auto* data = reinterpret_cast<PendingConfirmData*>(lp);
             ShowWindow(hwnd, SW_RESTORE);
             SetForegroundWindow(hwnd);
+            if (data) {
+                show_confirm_dialog(hwnd, data);
+            }
             refresh_downloads_ui(true);
             return 0;
+        }
         case WM_COMMAND: {
             int id = LOWORD(wp);
             int code = HIWORD(wp);
@@ -1111,28 +1621,52 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 show_add_url_dialog(hwnd, L"Enter new address to download", L"Address (URL, Magnet, or local .torrent path):");
             } else if (id == IDC_BTN_TORRENT) {
                 show_add_url_dialog(hwnd, L"Add Magnet / Torrent", L"Paste Magnet URI (magnet:?xt=...) or .torrent file path:");
-            } else if (id == IDC_BTN_RESUME && !sel_id.empty() && g_orchestrator) {
+            } else if ((id == IDC_BTN_RESUME || id == IDM_CTX_RESUME) && !sel_id.empty() && g_orchestrator) {
                 g_orchestrator->resume_download(sel_id);
                 refresh_downloads_ui(true);
                 open_popout_window(sel_id);
-            } else if (id == IDC_BTN_STOP && !sel_id.empty() && g_orchestrator) {
+            } else if ((id == IDC_BTN_STOP || id == IDM_CTX_PAUSE) && !sel_id.empty() && g_orchestrator) {
                 g_orchestrator->pause_download(sel_id);
                 refresh_downloads_ui(true);
+            } else if (id == IDM_CTX_RESTART && !sel_id.empty() && g_orchestrator) {
+                g_orchestrator->restart_download(sel_id);
+                refresh_downloads_ui(true);
+                open_popout_window(sel_id);
+            } else if (id == IDM_CTX_OPEN_FILE && sel >= 0 && sel < static_cast<int>(g_displayed.size())) {
+                std::string fp = g_displayed[sel].destination_dir + "\\" + g_displayed[sel].filename;
+                ShellExecuteW(nullptr, L"open", utf8_to_wide(fp).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            } else if (id == IDM_CTX_COPY_URL && sel >= 0 && sel < static_cast<int>(g_displayed.size())) {
+                if (OpenClipboard(hwnd)) {
+                    EmptyClipboard();
+                    std::wstring wurl = utf8_to_wide(g_displayed[sel].source_url);
+                    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, (wurl.size() + 1) * sizeof(wchar_t));
+                    if (hMem) {
+                        memcpy(GlobalLock(hMem), wurl.c_str(), (wurl.size() + 1) * sizeof(wchar_t));
+                        GlobalUnlock(hMem);
+                        SetClipboardData(CF_UNICODETEXT, hMem);
+                    }
+                    CloseClipboard();
+                }
             } else if (id == IDC_BTN_STOP_ALL && g_orchestrator) {
                 g_orchestrator->pause_all();
                 refresh_downloads_ui(true);
-            } else if (id == IDC_BTN_DELETE && !sel_id.empty() && g_orchestrator) {
+            } else if ((id == IDC_BTN_DELETE || id == IDM_CTX_DELETE) && !sel_id.empty() && g_orchestrator) {
                 g_orchestrator->delete_download(sel_id, false);
+                refresh_downloads_ui(true);
+            } else if (id == IDM_CTX_DELETE_FILE && !sel_id.empty() && g_orchestrator) {
+                g_orchestrator->delete_download(sel_id, true);
                 refresh_downloads_ui(true);
             } else if (id == IDC_BTN_DELETE_COMP && g_orchestrator) {
                 g_orchestrator->delete_completed();
                 refresh_downloads_ui(true);
-            } else if (id == IDC_BTN_OPEN_FOLDER && g_orchestrator) {
+            } else if ((id == IDC_BTN_OPEN_FOLDER || id == IDM_CTX_OPEN_FOLDER) && g_orchestrator) {
                 std::string dir = g_orchestrator->get_settings().default_download_dir;
                 if (sel >= 0 && sel < static_cast<int>(g_displayed.size()) && !g_displayed[sel].destination_dir.empty()) {
                     dir = g_displayed[sel].destination_dir;
                 }
                 ShellExecuteW(nullptr, L"open", utf8_to_wide(dir).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            } else if (id == IDC_BTN_OPTIONS) {
+                show_options_dialog(hwnd);
             } else if (id == IDC_BTN_AUTOSTART && g_orchestrator) {
                 auto s = g_orchestrator->get_settings();
                 s.auto_start_downloads = !s.auto_start_downloads;
@@ -1196,6 +1730,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
     HANDLE hMutex = CreateMutexW(nullptr, TRUE, L"Global\\UniversalDownloadManagerSingleInstance");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         HWND existing = FindWindowW(L"UDMMainWindowClass", nullptr);
@@ -1204,8 +1740,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
             SetForegroundWindow(existing);
         }
         if (hMutex) CloseHandle(hMutex);
+        CoUninitialize();
         return 0;
     }
+
+    g_appIconBig = static_cast<HICON>(LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR));
+    g_appIconSmall = static_cast<HICON>(LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR));
 
     Gdiplus::GdiplusStartupInput gdiplusStartupInput{};
     Gdiplus::GdiplusStartup(&g_gdiplusToken, &gdiplusStartupInput, nullptr);
@@ -1224,12 +1764,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     g_orchestrator = std::make_shared<turbobond::Orchestrator>(db_path);
     g_orchestrator->init();
 
-    g_orchestrator->register_new_download_request_callback([](std::string id, std::string, std::string fn, std::string dir) {
-        if (g_orchestrator) {
-            g_orchestrator->commit_download(id, fn, dir);
-        }
+    g_orchestrator->register_new_download_request_callback([](std::string id, std::string url, std::string fn, std::string dir) {
         if (g_hwnd) {
-            PostMessageW(g_hwnd, WM_NEW_DL_REQUEST, 0, 0);
+            auto* data = new PendingConfirmData{ id, url, fn, dir };
+            PostMessageW(g_hwnd, WM_NEW_DL_REQUEST, 0, reinterpret_cast<LPARAM>(data));
+        } else if (g_orchestrator) {
+            g_orchestrator->commit_download(id, fn, dir);
         }
     });
 
@@ -1243,13 +1783,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     wc.lpfnWndProc = MainWndProc;
     wc.hInstance = hInstance;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wc.hIcon = g_appIconBig ? g_appIconBig : LoadIconW(nullptr, IDI_APPLICATION);
+    wc.hIconSm = g_appIconSmall ? g_appIconSmall : wc.hIcon;
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
     wc.lpszClassName = L"UDMMainWindowClass";
     RegisterClassExW(&wc);
 
     g_hwnd = CreateWindowExW(0, L"UDMMainWindowClass", L"Universal Download Manager (UDM)",
-                             WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1140, 660,
+                             WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1200, 680,
                              nullptr, nullptr, hInstance, nullptr);
     ShowWindow(g_hwnd, nCmdShow);
     UpdateWindow(g_hwnd);
@@ -1264,5 +1805,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     if (g_orchestrator) g_orchestrator->pause_all();
     Gdiplus::GdiplusShutdown(g_gdiplusToken);
     if (hMutex) CloseHandle(hMutex);
+    CoUninitialize();
     return static_cast<int>(msg.wParam);
 }
