@@ -49,6 +49,9 @@ bool http_get_string(const std::string& url, std::string& out_body, std::string&
     headers = curl_slist_append(headers, "Accept: application/vnd.github+json");
 
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+#ifdef _WIN32
+    curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
+#endif
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "UDM-Updater/2.2.0");
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
@@ -87,6 +90,9 @@ bool http_download_file(const std::string& url, const std::string& dest_path, st
     }
 
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+#ifdef _WIN32
+    curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
+#endif
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "UDM-Updater/2.2.0");
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 120L);

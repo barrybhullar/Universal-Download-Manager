@@ -1,13 +1,19 @@
+#pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <objidl.h>
+#include <gdiplus.h>
 #include <commctrl.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <uxtheme.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -15,6 +21,8 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "../core/Orchestrator.hpp"
@@ -24,22 +32,36 @@
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "gdiplus.lib")
+#pragma comment(lib, "uxtheme.lib")
 
 namespace {
+
+constexpr int TOOLBAR_H = 72;
+constexpr int SIDEBAR_W = 215;
+constexpr int STATUSBAR_H = 26;
 
 constexpr UINT WM_TRAYICON = WM_USER + 1;
 constexpr UINT WM_NEW_DL_REQUEST = WM_USER + 2;
 constexpr UINT_PTR TIMER_REFRESH_ID = 1;
+constexpr UINT_PTR TIMER_POPOUT_ID = 2;
 
 constexpr int IDC_LISTVIEW = 101;
-constexpr int IDC_BTN_ADD_URL = 102;
-constexpr int IDC_BTN_RESUME = 103;
-constexpr int IDC_BTN_PAUSE = 104;
-constexpr int IDC_BTN_DELETE = 105;
-constexpr int IDC_BTN_OPEN_FOLDER = 106;
-constexpr int IDC_BTN_AUTOSTART = 107;
-constexpr int IDC_BTN_UPDATE = 108;
-constexpr int IDC_STATUSBAR = 109;
+constexpr int IDC_SIDEBAR = 102;
+constexpr int IDC_SEARCH = 103;
+constexpr int IDC_STATUSBAR = 104;
+
+// Toolbar button IDs
+constexpr int IDC_BTN_ADD_URL = 110;
+constexpr int IDC_BTN_TORRENT = 111;
+constexpr int IDC_BTN_RESUME = 112;
+constexpr int IDC_BTN_STOP = 113;
+constexpr int IDC_BTN_STOP_ALL = 114;
+constexpr int IDC_BTN_DELETE = 115;
+constexpr int IDC_BTN_DELETE_COMP = 116;
+constexpr int IDC_BTN_OPEN_FOLDER = 117;
+constexpr int IDC_BTN_AUTOSTART = 118;
+constexpr int IDC_BTN_UPDATE = 119;
 
 constexpr int IDM_TRAY_SHOW = 201;
 constexpr int IDM_TRAY_EXIT = 202;
@@ -49,17 +71,92 @@ constexpr int IDC_DLG_EDIT_URL = 301;
 constexpr int IDC_DLG_OK = 302;
 constexpr int IDC_DLG_CANCEL = 303;
 
+// Popout window controls
+constexpr int IDC_POP_PAUSE = 401;
+constexpr int IDC_POP_CANCEL = 402;
+constexpr int IDC_POP_OPEN_FOLDER = 403;
+
+enum class FilterMode {
+    All = 0,
+    Compressed = 1,
+    Documents = 2,
+    Audio = 3,
+    Programs = 4,
+    Video = 5,
+    Torrents = 6,
+    Unfinished = 100,
+    Finished = 101
+};
+
+struct SidebarRow {
+    FilterMode filter;
+    const wchar_t* label;
+    COLORREF iconColor;
+    const wchar_t* glyph;
+    bool indented;
+    int count;
+};
+
+struct ToolbarBtnSpec {
+    int id;
+    const wchar_t* label;
+    COLORREF accentColor;
+    const wchar_t* glyph;
+};
+
 HWND g_hwnd = nullptr;
 HWND g_listView = nullptr;
+HWND g_sidebar = nullptr;
+HWND g_searchBox = nullptr;
 HWND g_statusBar = nullptr;
-HWND g_btnAutoStart = nullptr;
-HFONT g_uiFont = nullptr;
+std::vector<HWND> g_toolbarBtns;
+HFONT g_fontRegular = nullptr;
+HFONT g_fontSemibold = nullptr;
+HFONT g_fontSmall = nullptr;
+HFONT g_fontBold = nullptr;
+HBRUSH g_sidebarBrush = nullptr;
+HBRUSH g_toolbarBrush = nullptr;
 NOTIFYICONDATAW g_nid{};
+ULONG_PTR g_gdiplusToken = 0;
 
 std::shared_ptr<turbobond::Orchestrator> g_orchestrator;
 std::unique_ptr<turbobond::ExtensionBridge> g_bridge;
-std::vector<turbobond::DownloadRecord> g_downloads;
+std::vector<turbobond::DownloadRecord> g_allDownloads;
+std::vector<turbobond::DownloadRecord> g_displayed;
 std::vector<turbobond::DownloadRecord> g_lastRendered;
+FilterMode g_activeFilter = FilterMode::All;
+std::wstring g_searchQuery;
+std::unordered_set<std::string> g_seenIds;
+bool g_firstLoad = true;
+std::string g_pane1 = "Total: 0 files";
+std::string g_pane2 = "Active: 0 downloading";
+std::string g_pane3 = "Speed: 0.00 MB/s";
+std::string g_pane4 = "Bonded: Auto";
+
+SidebarRow g_sidebarRows[] = {
+    { FilterMode::All,        L"All Downloads", RGB(0, 112, 245),   L"\u25A3", false, 0 },
+    { FilterMode::Compressed, L"Compressed",    RGB(245, 145, 25),  L"\u25A4", true,  0 },
+    { FilterMode::Documents,  L"Documents",     RGB(35, 130, 245),  L"\u25A5", true,  0 },
+    { FilterMode::Audio,      L"Audio",         RGB(175, 82, 222),  L"\u266B", true,  0 },
+    { FilterMode::Programs,   L"Programs",      RGB(45, 175, 210),  L"\u25A6", true,  0 },
+    { FilterMode::Video,      L"Video",         RGB(235, 70, 80),   L"\u25B6", true,  0 },
+    { FilterMode::Torrents,   L"Torrents",      RGB(40, 185, 85),   L"\u21D3", true,  0 },
+    { FilterMode::Unfinished, L"Unfinished",    RGB(245, 145, 25),  L"\u2193", false, 0 },
+    { FilterMode::Finished,   L"Finished",      RGB(40, 185, 85),   L"\u2713", false, 0 }
+};
+
+ToolbarBtnSpec g_toolbarSpecs[] = {
+    { IDC_BTN_ADD_URL,     L"Add URL",     RGB(40, 185, 85),   L"+" },
+    { IDC_BTN_TORRENT,     L"Torrent",     RGB(145, 85, 225),  L"\u21D3" },
+    { IDC_BTN_RESUME,      L"Resume",      RGB(40, 185, 85),   L"\u25B6" },
+    { IDC_BTN_STOP,        L"Stop",        RGB(245, 120, 30),  L"\u25A0" },
+    { IDC_BTN_STOP_ALL,    L"Stop All",    RGB(225, 55, 65),   L"\u270B" },
+    { IDC_BTN_DELETE,      L"Delete",      RGB(115, 125, 140), L"\u2715" },
+    { IDC_BTN_DELETE_COMP, L"Delete C...", RGB(225, 55, 65),   L"\u232B" },
+    { IDC_BTN_OPEN_FOLDER, L"Open Folder", RGB(40, 130, 240),  L"\u25A1" },
+    { IDC_BTN_AUTOSTART,   L"Auto: ON",    RGB(40, 185, 85),   L"\u26A1" },
+    { IDC_BTN_UPDATE,      L"Updates",     RGB(40, 130, 240),  L"\u21BB" }
+};
 
 std::wstring utf8_to_wide(const std::string& s) {
     if (s.empty()) return L"";
@@ -83,13 +180,7 @@ std::wstring format_size(int64_t bytes) {
     if (bytes <= 0) return L"--";
     wchar_t buf[64];
     double mb = static_cast<double>(bytes) / (1024.0 * 1024.0);
-    if (mb >= 1024.0) {
-        swprintf(buf, 64, L"%.2f GB", mb / 1024.0);
-    } else if (mb >= 1.0) {
-        swprintf(buf, 64, L"%.2f MB", mb);
-    } else {
-        swprintf(buf, 64, L"%.1f KB", static_cast<double>(bytes) / 1024.0);
-    }
+    swprintf(buf, 64, L"%.2f MB", mb);
     return buf;
 }
 
@@ -98,9 +189,9 @@ std::wstring format_speed(int64_t bps, const std::string& status) {
     wchar_t buf[64];
     double kbps = static_cast<double>(bps) / 1024.0;
     if (kbps >= 1024.0) {
-        swprintf(buf, 64, L"%.2f MB/s", kbps / 1024.0);
+        swprintf(buf, 64, L"%.2f MB/sec", kbps / 1024.0);
     } else {
-        swprintf(buf, 64, L"%.1f KB/s", kbps);
+        swprintf(buf, 64, L"%.1f KB/sec", kbps);
     }
     return buf;
 }
@@ -156,52 +247,382 @@ void register_native_messaging_hosts() {
     }
 }
 
-void update_autostart_button_label() {
-    if (!g_btnAutoStart || !g_orchestrator) return;
-    auto settings = g_orchestrator->get_settings();
-    SetWindowTextW(g_btnAutoStart, settings.auto_start_downloads ? L"Auto-Start: ON" : L"Auto-Start: OFF");
+void draw_round_rect(Gdiplus::Graphics& g, Gdiplus::RectF rect, float radius, const Gdiplus::Brush* fill, const Gdiplus::Pen* stroke = nullptr) {
+    Gdiplus::GraphicsPath path;
+    float d = radius * 2.0f;
+    path.AddArc(rect.X, rect.Y, d, d, 180, 90);
+    path.AddArc(rect.X + rect.Width - d, rect.Y, d, d, 270, 90);
+    path.AddArc(rect.X + rect.Width - d, rect.Y + rect.Height - d, d, d, 0, 90);
+    path.AddArc(rect.X, rect.Y + rect.Height - d, d, d, 90, 90);
+    path.CloseFigure();
+    if (fill) g.FillPath(fill, &path);
+    if (stroke) g.DrawPath(stroke, &path);
 }
 
-void refresh_downloads_ui() {
-    if (!g_orchestrator || !g_listView) return;
-    auto current = g_orchestrator->get_all_downloads();
+// IDM-style Popout Progress Window
+struct PopoutState {
+    HWND hwnd{nullptr};
+    std::string downloadId;
+    HWND pauseBtn{nullptr};
+    HWND cancelBtn{nullptr};
+    HWND openFolderBtn{nullptr};
+};
+std::unordered_map<std::string, PopoutState> g_popouts;
 
-    bool changed = (current.size() != g_lastRendered.size());
+void open_popout_window(const std::string& dlId);
+
+void update_popout_window(PopoutState& st) {
+    if (!st.hwnd || !IsWindow(st.hwnd) || !g_orchestrator) return;
+    InvalidateRect(st.hwnd, nullptr, FALSE);
+    auto dls = g_orchestrator->get_all_downloads();
+    for (const auto& dl : dls) {
+        if (dl.id == st.downloadId) {
+            wchar_t title[256];
+            swprintf(title, 256, L"%.0f%% %s", dl.progress, utf8_to_wide(dl.filename).c_str());
+            SetWindowTextW(st.hwnd, title);
+            if (dl.status == "completed") {
+                EnableWindow(st.pauseBtn, FALSE);
+                SetWindowTextW(st.cancelBtn, L"Close");
+                ShowWindow(st.openFolderBtn, SW_SHOW);
+            } else if (dl.status == "paused") {
+                EnableWindow(st.pauseBtn, TRUE);
+                SetWindowTextW(st.pauseBtn, L"Resume");
+                SetWindowTextW(st.cancelBtn, L"Close");
+                ShowWindow(st.openFolderBtn, SW_HIDE);
+            } else {
+                EnableWindow(st.pauseBtn, TRUE);
+                SetWindowTextW(st.pauseBtn, L"Pause");
+                SetWindowTextW(st.cancelBtn, L"Cancel");
+                ShowWindow(st.openFolderBtn, SW_HIDE);
+            }
+            break;
+        }
+    }
+}
+
+LRESULT CALLBACK PopoutWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    std::string* idPtr = reinterpret_cast<std::string*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    switch (msg) {
+        case WM_CREATE: {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+            idPtr = reinterpret_cast<std::string*>(cs->lpCreateParams);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(idPtr));
+
+            HWND openBtn = CreateWindowW(L"BUTTON", L"Open Folder", WS_CHILD | BS_PUSHBUTTON,
+                                         20, 198, 105, 28, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_POP_OPEN_FOLDER)), nullptr, nullptr);
+            HWND pauseBtn = CreateWindowW(L"BUTTON", L"Pause", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                          335, 198, 82, 28, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_POP_PAUSE)), nullptr, nullptr);
+            HWND cancelBtn = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                           425, 198, 82, 28, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_POP_CANCEL)), nullptr, nullptr);
+            if (g_fontRegular) {
+                SendMessageW(openBtn, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontRegular), TRUE);
+                SendMessageW(pauseBtn, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontRegular), TRUE);
+                SendMessageW(cancelBtn, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontRegular), TRUE);
+            }
+            if (idPtr) {
+                g_popouts[*idPtr].pauseBtn = pauseBtn;
+                g_popouts[*idPtr].cancelBtn = cancelBtn;
+                g_popouts[*idPtr].openFolderBtn = openBtn;
+            }
+            SetTimer(hwnd, TIMER_POPOUT_ID, 250, nullptr);
+            return 0;
+        }
+        case WM_TIMER:
+            if (wp == TIMER_POPOUT_ID && idPtr) {
+                auto it = g_popouts.find(*idPtr);
+                if (it != g_popouts.end()) update_popout_window(it->second);
+            }
+            return 0;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC hdc = BeginPaint(hwnd, &ps);
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            HDC mem = CreateCompatibleDC(hdc);
+            HBITMAP bmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
+            HGDIOBJ oldBmp = SelectObject(mem, bmp);
+
+            HBRUSH bg = CreateSolidBrush(RGB(248, 249, 251));
+            FillRect(mem, &rc, bg);
+            DeleteObject(bg);
+
+            turbobond::DownloadRecord rec{};
+            bool found = false;
+            if (idPtr && g_orchestrator) {
+                for (const auto& dl : g_orchestrator->get_all_downloads()) {
+                    if (dl.id == *idPtr) {
+                        rec = dl;
+                        found = true;
+                        break;
+                    }
+                }
+            }
+
+            SetBkMode(mem, TRANSPARENT);
+            if (found) {
+                SelectObject(mem, g_fontRegular);
+                SetTextColor(mem, RGB(60, 65, 75));
+                RECT urlRc{ 20, 16, 510, 36 };
+                std::wstring wurl = utf8_to_wide(rec.source_url);
+                DrawTextW(mem, wurl.c_str(), -1, &urlRc, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+                const wchar_t* labels[] = { L"Status", L"File size", L"Downloaded", L"Transfer rate", L"Time left" };
+                std::wstring statusVal = (rec.status == "completed") ? L"Complete" :
+                                         (rec.status == "paused") ? L"Paused" :
+                                         (rec.status == "error") ? L"Error" : L"Receiving data...";
+                std::wstring sizeVal = format_size(rec.total_size);
+                wchar_t dlBuf[96];
+                swprintf(dlBuf, 96, L"%.3f MB ( %.2f %% )", static_cast<double>(rec.downloaded_size) / (1024.0 * 1024.0), rec.progress);
+                std::wstring speedVal = format_speed(rec.speed_bps, rec.status);
+                std::wstring etaVal = utf8_to_wide(rec.eta.empty() ? "--:--:--" : rec.eta);
+                std::wstring vals[] = { statusVal, sizeVal, dlBuf, speedVal, etaVal };
+
+                for (int r = 0; r < 5; ++r) {
+                    int y = 46 + r * 22;
+                    SelectObject(mem, g_fontRegular);
+                    SetTextColor(mem, RGB(100, 108, 120));
+                    RECT lrc{ 20, y, 130, y + 20 };
+                    DrawTextW(mem, labels[r], -1, &lrc, DT_LEFT | DT_SINGLELINE);
+
+                    SelectObject(mem, (r == 0) ? g_fontSemibold : g_fontRegular);
+                    SetTextColor(mem, (r == 0 && rec.status == "completed") ? RGB(24, 168, 72) :
+                                      (r == 0 && rec.status == "downloading") ? RGB(0, 102, 235) :
+                                      (r == 0 && rec.status == "error") ? RGB(215, 45, 55) : RGB(30, 34, 42));
+                    RECT vrc{ 140, y, 510, y + 20 };
+                    DrawTextW(mem, vals[r].c_str(), -1, &vrc, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+                }
+
+                // Progress bar
+                Gdiplus::Graphics g(mem);
+                g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                Gdiplus::RectF track(20.0f, 164.0f, 488.0f, 18.0f);
+                Gdiplus::SolidBrush trackBr(Gdiplus::Color(225, 229, 235));
+                draw_round_rect(g, track, 6.0f, &trackBr);
+
+                float pct = std::clamp(static_cast<float>(rec.progress), 0.0f, 100.0f);
+                if (pct > 0.0f) {
+                    float fillW = std::max(12.0f, track.Width * (pct / 100.0f));
+                    Gdiplus::RectF fill(track.X, track.Y, fillW, track.Height);
+                    Gdiplus::SolidBrush fillBr(rec.status == "completed"
+                        ? Gdiplus::Color(24, 184, 82)
+                        : Gdiplus::Color(0, 122, 255));
+                    draw_round_rect(g, fill, 6.0f, &fillBr);
+                }
+                SelectObject(mem, g_fontSemibold);
+                SetTextColor(mem, pct > 45.0f ? RGB(255, 255, 255) : RGB(40, 45, 55));
+                wchar_t pctText[32];
+                swprintf(pctText, 32, L"%.1f%%", pct);
+                RECT trc{ 20, 164, 508, 182 };
+                DrawTextW(mem, pctText, -1, &trc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
+
+            BitBlt(hdc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, oldBmp);
+            DeleteObject(bmp);
+            DeleteDC(mem);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_COMMAND: {
+            int cid = LOWORD(wp);
+            if (!idPtr || !g_orchestrator) break;
+            if (cid == IDC_POP_PAUSE) {
+                for (const auto& dl : g_orchestrator->get_all_downloads()) {
+                    if (dl.id == *idPtr) {
+                        if (dl.status == "paused") g_orchestrator->resume_download(*idPtr);
+                        else g_orchestrator->pause_download(*idPtr);
+                        break;
+                    }
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else if (cid == IDC_POP_CANCEL) {
+                bool completed = false;
+                for (const auto& dl : g_orchestrator->get_all_downloads()) {
+                    if (dl.id == *idPtr && dl.status == "completed") { completed = true; break; }
+                }
+                if (!completed) g_orchestrator->pause_download(*idPtr);
+                DestroyWindow(hwnd);
+            } else if (cid == IDC_POP_OPEN_FOLDER) {
+                for (const auto& dl : g_orchestrator->get_all_downloads()) {
+                    if (dl.id == *idPtr) {
+                        ShellExecuteW(nullptr, L"open", utf8_to_wide(dl.destination_dir).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                        break;
+                    }
+                }
+            }
+            return 0;
+        }
+        case WM_DESTROY:
+            KillTimer(hwnd, TIMER_POPOUT_ID);
+            if (idPtr) {
+                g_popouts.erase(*idPtr);
+                delete idPtr;
+            }
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void open_popout_window(const std::string& dlId) {
+    auto it = g_popouts.find(dlId);
+    if (it != g_popouts.end() && IsWindow(it->second.hwnd)) {
+        ShowWindow(it->second.hwnd, SW_RESTORE);
+        SetForegroundWindow(it->second.hwnd);
+        return;
+    }
+    static bool reg = false;
+    if (!reg) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = PopoutWndProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+        wc.lpszClassName = L"UDMPopoutWindow";
+        RegisterClassExW(&wc);
+        reg = true;
+    }
+    PopoutState st;
+    st.downloadId = dlId;
+    g_popouts[dlId] = st;
+    auto* idCopy = new std::string(dlId);
+    HWND h = CreateWindowExW(0, L"UDMPopoutWindow", L"0% Download",
+                             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
+                             CW_USEDEFAULT, CW_USEDEFAULT, 540, 275,
+                             nullptr, nullptr, GetModuleHandleW(nullptr), idCopy);
+    g_popouts[dlId].hwnd = h;
+    update_popout_window(g_popouts[dlId]);
+}
+
+void update_autostart_button_label() {
+    if (!g_orchestrator) return;
+    auto settings = g_orchestrator->get_settings();
+    g_toolbarSpecs[8].label = settings.auto_start_downloads ? L"Auto: ON" : L"Auto: OFF";
+    g_toolbarSpecs[8].accentColor = settings.auto_start_downloads ? RGB(40, 185, 85) : RGB(130, 140, 155);
+    if (g_toolbarBtns.size() > 8 && g_toolbarBtns[8]) {
+        InvalidateRect(g_toolbarBtns[8], nullptr, TRUE);
+    }
+}
+
+bool matches_filter(const turbobond::DownloadRecord& dl, FilterMode f) {
+    if (f == FilterMode::All) return true;
+    if (f == FilterMode::Unfinished) return dl.status != "completed";
+    if (f == FilterMode::Finished) return dl.status == "completed";
+    auto cat = turbobond::Orchestrator::get_category(dl.filename);
+    return static_cast<int>(cat) == static_cast<int>(f);
+}
+
+void refresh_downloads_ui(bool forceReload = false) {
+    if (!g_orchestrator || !g_listView) return;
+    g_allDownloads = g_orchestrator->get_all_downloads();
+
+    if (g_firstLoad) {
+        for (const auto& dl : g_allDownloads) g_seenIds.insert(dl.id);
+        g_firstLoad = false;
+    } else {
+        for (const auto& dl : g_allDownloads) {
+            if (g_seenIds.find(dl.id) == g_seenIds.end()) {
+                g_seenIds.insert(dl.id);
+                if (dl.status == "downloading" || dl.status == "connecting") {
+                    open_popout_window(dl.id);
+                }
+            }
+        }
+    }
+
+    // Recompute sidebar counts
+    int counts[9] = {0};
+    int64_t total_speed = 0;
+    int active_count = 0;
+    for (const auto& dl : g_allDownloads) {
+        if (dl.status == "downloading") {
+            total_speed += dl.speed_bps;
+            active_count++;
+        }
+        for (int i = 0; i < 9; ++i) {
+            if (matches_filter(dl, g_sidebarRows[i].filter)) counts[i]++;
+        }
+    }
+    bool sidebarChanged = false;
+    for (int i = 0; i < 9; ++i) {
+        if (g_sidebarRows[i].count != counts[i]) {
+            g_sidebarRows[i].count = counts[i];
+            sidebarChanged = true;
+        }
+    }
+    if (sidebarChanged && g_sidebar) {
+        InvalidateRect(g_sidebar, nullptr, FALSE);
+    }
+
+    std::vector<turbobond::DownloadRecord> filtered;
+    filtered.reserve(g_allDownloads.size());
+    std::wstring qLower = g_searchQuery;
+    std::transform(qLower.begin(), qLower.end(), qLower.begin(), ::towlower);
+
+    for (const auto& dl : g_allDownloads) {
+        if (!matches_filter(dl, g_activeFilter)) continue;
+        if (!qLower.empty()) {
+            std::wstring fn = utf8_to_wide(dl.filename);
+            std::wstring u = utf8_to_wide(dl.source_url);
+            std::transform(fn.begin(), fn.end(), fn.begin(), ::towlower);
+            std::transform(u.begin(), u.end(), u.begin(), ::towlower);
+            if (fn.find(qLower) == std::wstring::npos && u.find(qLower) == std::wstring::npos) continue;
+        }
+        filtered.push_back(dl);
+    }
+
+    bool changed = forceReload || (filtered.size() != g_lastRendered.size());
     if (!changed) {
-        for (size_t i = 0; i < current.size(); ++i) {
-            const auto& a = current[i];
+        for (size_t i = 0; i < filtered.size(); ++i) {
+            const auto& a = filtered[i];
             const auto& b = g_lastRendered[i];
             if (a.id != b.id || a.status != b.status || a.downloaded_size != b.downloaded_size ||
                 a.total_size != b.total_size || a.speed_bps != b.speed_bps ||
-                a.filename != b.filename || a.eta != b.eta) {
+                a.filename != b.filename || a.eta != b.eta ||
+                std::abs(a.progress - b.progress) > 0.05) {
                 changed = true;
                 break;
             }
         }
     }
+
+    double mb_s = static_cast<double>(total_speed) / (1024.0 * 1024.0);
+    char b1[64], b2[64], b3[64];
+    snprintf(b1, sizeof(b1), "Total: %zu files", g_allDownloads.size());
+    snprintf(b2, sizeof(b2), "Active: %d downloading", active_count);
+    snprintf(b3, sizeof(b3), "Speed: %.2f MB/s", mb_s);
+    if (g_pane1 != b1 || g_pane2 != b2 || g_pane3 != b3) {
+        g_pane1 = b1;
+        g_pane2 = b2;
+        g_pane3 = b3;
+        auto adapters = g_orchestrator->get_adapters();
+        if (adapters.size() >= 2) {
+            g_pane4 = "Bonded: " + adapters[0].name + " + " + adapters[1].name + " (Multi-NIC)";
+        } else if (adapters.size() == 1) {
+            g_pane4 = "Bonded: " + adapters[0].name + " (Active)";
+        } else {
+            g_pane4 = "Bonded: Default Route";
+        }
+        if (g_statusBar) InvalidateRect(g_statusBar, nullptr, FALSE);
+    }
+
     if (!changed) return;
 
     int selected_idx = ListView_GetNextItem(g_listView, -1, LVNI_SELECTED);
-    std::string selected_id = (selected_idx >= 0 && selected_idx < static_cast<int>(g_downloads.size()))
-        ? g_downloads[selected_idx].id : "";
+    std::string selected_id = (selected_idx >= 0 && selected_idx < static_cast<int>(g_displayed.size()))
+        ? g_displayed[selected_idx].id : "";
 
-    g_downloads = current;
-    g_lastRendered = current;
+    g_displayed = std::move(filtered);
+    g_lastRendered = g_displayed;
 
     SendMessageW(g_listView, WM_SETREDRAW, FALSE, 0);
     ListView_DeleteAllItems(g_listView);
 
-    int64_t total_speed = 0;
-    int active_count = 0;
     int restore_row = -1;
-
-    for (size_t i = 0; i < g_downloads.size(); ++i) {
-        const auto& dl = g_downloads[i];
+    for (size_t i = 0; i < g_displayed.size(); ++i) {
+        const auto& dl = g_displayed[i];
         if (dl.id == selected_id) restore_row = static_cast<int>(i);
-        if (dl.status == "downloading") {
-            total_speed += dl.speed_bps;
-            active_count++;
-        }
 
         std::wstring fname = utf8_to_wide(dl.filename);
         LVITEMW item{};
@@ -214,15 +635,10 @@ void refresh_downloads_ui() {
         ListView_SetItemText(g_listView, static_cast<int>(i), 1, sz.data());
 
         wchar_t st[64];
-        if (dl.status == "completed") {
-            wcscpy_s(st, L"Complete");
-        } else if (dl.status == "paused") {
-            swprintf(st, 64, L"Paused (%.1f%%)", dl.progress);
-        } else if (dl.status == "error") {
-            wcscpy_s(st, L"Error");
-        } else {
-            swprintf(st, 64, L"%.1f%%", dl.progress);
-        }
+        if (dl.status == "completed") wcscpy_s(st, L"Complete");
+        else if (dl.status == "paused") swprintf(st, 64, L"Paused (%.1f%%)", dl.progress);
+        else if (dl.status == "error") wcscpy_s(st, L"Error");
+        else swprintf(st, 64, L"%.1f%%", dl.progress);
         ListView_SetItemText(g_listView, static_cast<int>(i), 2, st);
 
         std::wstring eta = utf8_to_wide(dl.eta.empty() ? "--:--:--" : dl.eta);
@@ -231,8 +647,11 @@ void refresh_downloads_ui() {
         std::wstring spd = format_speed(dl.speed_bps, dl.status);
         ListView_SetItemText(g_listView, static_cast<int>(i), 4, spd.data());
 
+        std::wstring dt = utf8_to_wide(dl.created_at);
+        ListView_SetItemText(g_listView, static_cast<int>(i), 5, dt.data());
+
         std::wstring url = utf8_to_wide(dl.source_url);
-        ListView_SetItemText(g_listView, static_cast<int>(i), 5, url.data());
+        ListView_SetItemText(g_listView, static_cast<int>(i), 6, url.data());
     }
 
     if (restore_row >= 0) {
@@ -241,143 +660,332 @@ void refresh_downloads_ui() {
 
     SendMessageW(g_listView, WM_SETREDRAW, TRUE, 0);
     InvalidateRect(g_listView, nullptr, FALSE);
-
-    if (g_statusBar) {
-        wchar_t sb_text[256];
-        double mb_s = static_cast<double>(total_speed) / (1024.0 * 1024.0);
-        swprintf(sb_text, 256, L"Total: %zu files  |  Active: %d downloading  |  Speed: %.2f MB/s  |  Bridge: 127.0.0.1:41785",
-                 g_downloads.size(), active_count, mb_s);
-        SendMessageW(g_statusBar, SB_SETTEXTW, 0, reinterpret_cast<LPARAM>(sb_text));
-    }
 }
 
-void show_add_url_dialog(HWND parent) {
-    // Simple modal input window for adding a URL
-    WNDCLASSW wc{};
-    wc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
-        switch (msg) {
-            case WM_CREATE: {
-                HWND lbl = CreateWindowW(L"STATIC", L"Enter URL or Magnet link:",
-                                         WS_CHILD | WS_VISIBLE, 14, 12, 420, 20, hwnd, nullptr, nullptr, nullptr);
-                HWND edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-                                            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-                                            14, 36, 450, 24, hwnd, reinterpret_cast<HMENU>(IDC_DLG_EDIT_URL), nullptr, nullptr);
-                HWND okBtn = CreateWindowW(L"BUTTON", L"Download",
-                                           WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-                                           284, 74, 88, 28, hwnd, reinterpret_cast<HMENU>(IDC_DLG_OK), nullptr, nullptr);
-                HWND cancelBtn = CreateWindowW(L"BUTTON", L"Cancel",
-                                               WS_CHILD | WS_VISIBLE,
-                                               378, 74, 86, 28, hwnd, reinterpret_cast<HMENU>(IDC_DLG_CANCEL), nullptr, nullptr);
-                if (g_uiFont) {
-                    SendMessageW(lbl, WM_SETFONT, reinterpret_cast<WPARAM>(g_uiFont), TRUE);
-                    SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(g_uiFont), TRUE);
-                    SendMessageW(okBtn, WM_SETFONT, reinterpret_cast<WPARAM>(g_uiFont), TRUE);
-                    SendMessageW(cancelBtn, WM_SETFONT, reinterpret_cast<WPARAM>(g_uiFont), TRUE);
-                }
-                SetFocus(edit);
-                return 0;
-            }
-            case WM_COMMAND: {
-                int id = LOWORD(wp);
-                if (id == IDC_DLG_OK) {
-                    HWND edit = GetDlgItem(hwnd, IDC_DLG_EDIT_URL);
-                    int len = GetWindowTextLengthW(edit);
-                    if (len > 0) {
-                        std::wstring wurl(static_cast<size_t>(len) + 1, L'\0');
-                        GetWindowTextW(edit, wurl.data(), len + 1);
-                        wurl.resize(static_cast<size_t>(len));
-                        std::string url = wide_to_utf8(wurl);
-                        if (!url.empty() && g_orchestrator) {
-                            if (url.rfind("magnet:", 0) == 0) {
-                                g_orchestrator->add_magnet(url, "");
-                            } else {
-                                std::string dl_id = g_orchestrator->add_download(url, "", "", 0);
-                                g_orchestrator->commit_download(dl_id, "", "");
-                            }
-                            refresh_downloads_ui();
-                        }
+void show_add_url_dialog(HWND parent, const wchar_t* titleText, const wchar_t* promptText) {
+    struct DlgPrompt { const wchar_t* title; const wchar_t* prompt; };
+    static DlgPrompt s_prompt{};
+    s_prompt = { titleText, promptText };
+
+    static bool reg = false;
+    if (!reg) {
+        WNDCLASSW wc{};
+        wc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+            switch (msg) {
+                case WM_CREATE: {
+                    HWND lbl = CreateWindowW(L"STATIC", s_prompt.prompt,
+                                             WS_CHILD | WS_VISIBLE, 16, 14, 440, 20, hwnd, nullptr, nullptr, nullptr);
+                    HWND edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                                                WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                                                16, 38, 452, 24, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_DLG_EDIT_URL)), nullptr, nullptr);
+                    HWND okBtn = CreateWindowW(L"BUTTON", L"Download",
+                                               WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+                                               290, 76, 86, 28, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_DLG_OK)), nullptr, nullptr);
+                    HWND cancelBtn = CreateWindowW(L"BUTTON", L"Cancel",
+                                                   WS_CHILD | WS_VISIBLE,
+                                                   382, 76, 86, 28, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_DLG_CANCEL)), nullptr, nullptr);
+                    if (g_fontRegular) {
+                        SendMessageW(lbl, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontRegular), TRUE);
+                        SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontRegular), TRUE);
+                        SendMessageW(okBtn, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontRegular), TRUE);
+                        SendMessageW(cancelBtn, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontRegular), TRUE);
                     }
-                    DestroyWindow(hwnd);
-                    return 0;
-                } else if (id == IDC_DLG_CANCEL) {
-                    DestroyWindow(hwnd);
+                    SetFocus(edit);
                     return 0;
                 }
-                break;
+                case WM_COMMAND: {
+                    int id = LOWORD(wp);
+                    if (id == IDC_DLG_OK) {
+                        HWND edit = GetDlgItem(hwnd, IDC_DLG_EDIT_URL);
+                        int len = GetWindowTextLengthW(edit);
+                        if (len > 0) {
+                            std::wstring wurl(static_cast<size_t>(len) + 1, L'\0');
+                            GetWindowTextW(edit, wurl.data(), len + 1);
+                            wurl.resize(static_cast<size_t>(len));
+                            std::string url = wide_to_utf8(wurl);
+                            if (!url.empty() && g_orchestrator) {
+                                std::string dl_id;
+                                if (url.rfind("magnet:", 0) == 0) {
+                                    dl_id = g_orchestrator->add_magnet(url, "");
+                                } else if (url.size() > 8 && url.substr(url.size() - 8) == ".torrent" && std::filesystem::exists(url)) {
+                                    dl_id = g_orchestrator->add_torrent_file(url, "");
+                                } else {
+                                    dl_id = g_orchestrator->add_download(url, "", "", 0);
+                                    g_orchestrator->commit_download(dl_id, "", "");
+                                }
+                                refresh_downloads_ui(true);
+                                if (!dl_id.empty()) open_popout_window(dl_id);
+                            }
+                        }
+                        DestroyWindow(hwnd);
+                        return 0;
+                    } else if (id == IDC_DLG_CANCEL) {
+                        DestroyWindow(hwnd);
+                        return 0;
+                    }
+                    break;
+                }
+                case WM_CLOSE:
+                    DestroyWindow(hwnd);
+                    return 0;
             }
-            case WM_CLOSE:
-                DestroyWindow(hwnd);
-                return 0;
-        }
-        return DefWindowProcW(hwnd, msg, wp, lp);
-    };
-    wc.hInstance = GetModuleHandleW(nullptr);
-    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-    wc.lpszClassName = L"UDMAddUrlDialog";
-    RegisterClassW(&wc);
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        };
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+        wc.lpszClassName = L"UDMAddUrlDialog";
+        RegisterClassW(&wc);
+        reg = true;
+    }
 
     RECT rc{};
     GetWindowRect(parent, &rc);
-    int x = rc.left + (rc.right - rc.left - 490) / 2;
-    int y = rc.top + (rc.bottom - rc.top - 150) / 2;
-    CreateWindowExW(WS_EX_DLGMODALFRAME, L"UDMAddUrlDialog", L"Add Download URL",
+    int x = rc.left + (rc.right - rc.left - 496) / 2;
+    int y = rc.top + (rc.bottom - rc.top - 152) / 2;
+    CreateWindowExW(WS_EX_DLGMODALFRAME, L"UDMAddUrlDialog", s_prompt.title,
                     WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-                    x, y, 490, 150, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
+                    x, y, 496, 152, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
 }
 
 void layout_controls(int width, int height) {
-    const int toolbar_h = 40;
-    const int status_h = 24;
+    int btnX = 10;
+    for (size_t i = 0; i < g_toolbarBtns.size(); ++i) {
+        if (g_toolbarBtns[i]) {
+            MoveWindow(g_toolbarBtns[i], btnX, 6, 72, TOOLBAR_H - 12, TRUE);
+        }
+        btnX += 76;
+    }
+    if (g_searchBox) {
+        int sw = std::max(140, std::min(230, width - btnX - 18));
+        int sx = std::max(btnX + 8, width - sw - 14);
+        MoveWindow(g_searchBox, sx, 22, sw, 26, TRUE);
+    }
+    int bodyH = std::max(100, height - TOOLBAR_H - STATUSBAR_H);
+    if (g_sidebar) {
+        MoveWindow(g_sidebar, 0, TOOLBAR_H, SIDEBAR_W, bodyH, TRUE);
+    }
     if (g_listView) {
-        MoveWindow(g_listView, 8, toolbar_h + 4, std::max(100, width - 16), std::max(100, height - toolbar_h - status_h - 8), TRUE);
+        MoveWindow(g_listView, SIDEBAR_W, TOOLBAR_H, std::max(100, width - SIDEBAR_W), bodyH, TRUE);
     }
     if (g_statusBar) {
-        SendMessageW(g_statusBar, WM_SIZE, 0, 0);
+        MoveWindow(g_statusBar, 0, height - STATUSBAR_H, width, STATUSBAR_H, TRUE);
+        int parts[] = { 160, 340, 510, -1 };
+        SendMessageW(g_statusBar, SB_SETPARTS, 4, reinterpret_cast<LPARAM>(parts));
     }
+}
+
+void draw_toolbar_button(const DRAWITEMSTRUCT* dis) {
+    int id = static_cast<int>(dis->CtlID);
+    const ToolbarBtnSpec* spec = nullptr;
+    for (const auto& s : g_toolbarSpecs) {
+        if (s.id == id) { spec = &s; break; }
+    }
+    if (!spec) return;
+
+    HDC hdc = dis->hDC;
+    RECT rc = dis->rcItem;
+    bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+
+    HBRUSH bg = CreateSolidBrush(pressed ? RGB(226, 232, 240) : RGB(246, 247, 249));
+    FillRect(hdc, &rc, bg);
+    DeleteObject(bg);
+
+    Gdiplus::Graphics g(hdc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+
+    float cx = (rc.left + rc.right) / 2.0f;
+    float r = 16.0f;
+    float cy = rc.top + 22.0f;
+    Gdiplus::SolidBrush circleBr(Gdiplus::Color(GetRValue(spec->accentColor), GetGValue(spec->accentColor), GetBValue(spec->accentColor)));
+    g.FillEllipse(&circleBr, cx - r, cy - r, r * 2.0f, r * 2.0f);
+
+    SetBkMode(hdc, TRANSPARENT);
+    SelectObject(hdc, g_fontBold);
+    SetTextColor(hdc, RGB(255, 255, 255));
+    RECT iconRc{ static_cast<int>(cx - r), static_cast<int>(cy - r), static_cast<int>(cx + r), static_cast<int>(cy + r) };
+    DrawTextW(hdc, spec->glyph, -1, &iconRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    SelectObject(hdc, g_fontSmall);
+    SetTextColor(hdc, RGB(45, 50, 60));
+    RECT txtRc{ rc.left + 2, rc.top + 42, rc.right - 2, rc.bottom - 2 };
+    DrawTextW(hdc, spec->label, -1, &txtRc, DT_CENTER | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+}
+
+void draw_sidebar_item(const DRAWITEMSTRUCT* dis) {
+    int idx = static_cast<int>(dis->itemID);
+    if (idx < 0 || idx >= 9) return;
+    const auto& row = g_sidebarRows[idx];
+    bool selected = (dis->itemState & ODS_SELECTED) != 0;
+
+    HDC hdc = dis->hDC;
+    RECT rc = dis->rcItem;
+    HBRUSH bg = CreateSolidBrush(RGB(243, 244, 246));
+    FillRect(hdc, &rc, bg);
+    DeleteObject(bg);
+
+    Gdiplus::Graphics g(hdc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+
+    if (selected) {
+        Gdiplus::RectF pill(static_cast<float>(rc.left + 8), static_cast<float>(rc.top + 2),
+                            static_cast<float>(rc.right - rc.left - 16), static_cast<float>(rc.bottom - rc.top - 4));
+        Gdiplus::SolidBrush selBr(Gdiplus::Color(0, 102, 255));
+        draw_round_rect(g, pill, 6.0f, &selBr);
+    }
+
+    int leftPad = row.indented ? 30 : 16;
+    Gdiplus::SolidBrush icBr(selected ? Gdiplus::Color(255, 255, 255)
+                                     : Gdiplus::Color(GetRValue(row.iconColor), GetGValue(row.iconColor), GetBValue(row.iconColor)));
+    g.FillEllipse(&icBr, static_cast<float>(leftPad), static_cast<float>(rc.top + 8), 16.0f, 16.0f);
+
+    SetBkMode(hdc, TRANSPARENT);
+    SelectObject(hdc, g_fontSmall);
+    SetTextColor(hdc, selected ? RGB(0, 102, 255) : RGB(255, 255, 255));
+    RECT grc{ leftPad, rc.top + 8, leftPad + 16, rc.top + 24 };
+    DrawTextW(hdc, row.glyph, -1, &grc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    SelectObject(hdc, selected ? g_fontSemibold : g_fontRegular);
+    SetTextColor(hdc, selected ? RGB(255, 255, 255) : RGB(38, 42, 50));
+    RECT lrc{ leftPad + 24, rc.top, rc.right - 46, rc.bottom };
+    DrawTextW(hdc, row.label, -1, &lrc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    // Count pill badge
+    Gdiplus::RectF badge(static_cast<float>(rc.right - 42), static_cast<float>(rc.top + 7), 26.0f, 18.0f);
+    Gdiplus::SolidBrush badgeBr(selected ? Gdiplus::Color(55, 138, 255) : Gdiplus::Color(224, 227, 232));
+    draw_round_rect(g, badge, 9.0f, &badgeBr);
+
+    wchar_t cbuf[16];
+    swprintf(cbuf, 16, L"%d", row.count);
+    SelectObject(hdc, g_fontSmall);
+    SetTextColor(hdc, selected ? RGB(255, 255, 255) : RGB(80, 88, 100));
+    RECT brc{ rc.right - 42, rc.top + 7, rc.right - 16, rc.top + 25 };
+    DrawTextW(hdc, cbuf, -1, &brc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
+LRESULT handle_listview_custom_draw(NMLVCUSTOMDRAW* cd) {
+    switch (cd->nmcd.dwDrawStage) {
+        case CDDS_PREPAINT:
+            return CDRF_NOTIFYITEMDRAW;
+        case CDDS_ITEMPREPAINT:
+            return CDRF_NOTIFYSUBITEMDRAW;
+        case CDDS_SUBITEM | CDDS_ITEMPREPAINT: {
+            int row = static_cast<int>(cd->nmcd.dwItemSpec);
+            int col = cd->iSubItem;
+            bool isSelected = ListView_GetItemState(g_listView, row, LVIS_SELECTED) & LVIS_SELECTED;
+
+            cd->clrTextBk = isSelected ? RGB(0, 102, 235) : ((row % 2 == 1) ? RGB(247, 248, 250) : RGB(255, 255, 255));
+            cd->clrText = isSelected ? RGB(255, 255, 255) : RGB(32, 36, 44);
+
+            if (col == 2 && row >= 0 && row < static_cast<int>(g_displayed.size())) {
+                const auto& dl = g_displayed[row];
+                HDC hdc = cd->nmcd.hdc;
+                RECT rc{};
+                ListView_GetSubItemRect(g_listView, row, col, LVIR_BOUNDS, &rc);
+
+                HBRUSH rowBg = CreateSolidBrush(cd->clrTextBk);
+                FillRect(hdc, &rc, rowBg);
+                DeleteObject(rowBg);
+
+                Gdiplus::Graphics g(hdc);
+                g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                Gdiplus::RectF track(static_cast<float>(rc.left + 6), static_cast<float>(rc.top + 3),
+                                     static_cast<float>(std::max(24L, rc.right - rc.left - 12)),
+                                     static_cast<float>(std::max(14L, rc.bottom - rc.top - 6)));
+                Gdiplus::SolidBrush trackBr(Gdiplus::Color(224, 228, 234));
+                draw_round_rect(g, track, 5.0f, &trackBr);
+
+                float pct = std::clamp(static_cast<float>(dl.progress), 0.0f, 100.0f);
+                if (dl.status == "completed") pct = 100.0f;
+                if (pct > 0.0f) {
+                    float fw = std::max(10.0f, track.Width * (pct / 100.0f));
+                    Gdiplus::RectF fill(track.X, track.Y, fw, track.Height);
+                    Gdiplus::Color fillCol = (dl.status == "completed") ? Gdiplus::Color(24, 184, 82)
+                                           : (dl.status == "error") ? Gdiplus::Color(220, 55, 65)
+                                           : (dl.status == "paused") ? Gdiplus::Color(235, 145, 30)
+                                           : Gdiplus::Color(0, 122, 255);
+                    Gdiplus::SolidBrush fillBr(fillCol);
+                    draw_round_rect(g, fill, 5.0f, &fillBr);
+                }
+
+                wchar_t st[64];
+                if (dl.status == "completed") wcscpy_s(st, L"Complete");
+                else if (dl.status == "paused") swprintf(st, 64, L"Paused (%.1f%%)", dl.progress);
+                else if (dl.status == "error") wcscpy_s(st, L"Error");
+                else swprintf(st, 64, L"%.2f%%", dl.progress);
+
+                SetBkMode(hdc, TRANSPARENT);
+                SelectObject(hdc, g_fontSemibold);
+                SetTextColor(hdc, (pct > 40.0f || dl.status == "completed") ? RGB(255, 255, 255) : RGB(40, 45, 55));
+                DrawTextW(hdc, st, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                return CDRF_SKIPDEFAULT;
+            }
+            if (col == 4 && !isSelected && row >= 0 && row < static_cast<int>(g_displayed.size())) {
+                if (g_displayed[row].speed_bps > 0 && g_displayed[row].status == "downloading") {
+                    cd->clrText = RGB(20, 155, 65);
+                } else {
+                    cd->clrText = RGB(120, 128, 140);
+                }
+            }
+            return CDRF_NEWFONT;
+        }
+    }
+    return CDRF_DODEFAULT;
 }
 
 LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_CREATE: {
-            g_uiFont = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                   CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+            g_fontRegular  = CreateFontW(-13, 0, 0, 0, FW_NORMAL,   FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+            g_fontSemibold = CreateFontW(-13, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+            g_fontBold     = CreateFontW(-15, 0, 0, 0, FW_BOLD,     FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+            g_fontSmall    = CreateFontW(-11, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+            g_sidebarBrush = CreateSolidBrush(RGB(243, 244, 246));
+            g_toolbarBrush = CreateSolidBrush(RGB(246, 247, 249));
 
-            struct BtnDef { int id; const wchar_t* label; int x; int w; };
-            BtnDef btns[] = {
-                { IDC_BTN_ADD_URL, L"+ Add URL", 8, 92 },
-                { IDC_BTN_RESUME, L"Resume", 106, 76 },
-                { IDC_BTN_PAUSE, L"Pause", 188, 72 },
-                { IDC_BTN_DELETE, L"Delete", 266, 72 },
-                { IDC_BTN_OPEN_FOLDER, L"Open Folder", 344, 100 },
-                { IDC_BTN_AUTOSTART, L"Auto-Start: ON", 450, 120 },
-                { IDC_BTN_UPDATE, L"Check Updates", 576, 114 }
-            };
-            for (const auto& b : btns) {
-                HWND h = CreateWindowW(L"BUTTON", b.label, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                       b.x, 8, b.w, 28, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(b.id)),
-                                       nullptr, nullptr);
-                if (g_uiFont) SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(g_uiFont), TRUE);
-                if (b.id == IDC_BTN_AUTOSTART) g_btnAutoStart = h;
+            for (const auto& spec : g_toolbarSpecs) {
+                HWND b = CreateWindowW(L"BUTTON", spec.label, WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+                                       0, 0, 72, TOOLBAR_H - 12, hwnd,
+                                       reinterpret_cast<HMENU>(static_cast<intptr_t>(spec.id)), nullptr, nullptr);
+                g_toolbarBtns.push_back(b);
             }
             update_autostart_button_label();
 
-            g_listView = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
+            g_searchBox = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                                          WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                                          0, 0, 200, 26, hwnd,
+                                          reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_SEARCH)), nullptr, nullptr);
+            SendMessageW(g_searchBox, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontRegular), TRUE);
+            SendMessageW(g_searchBox, 0x1501 /* EM_SETCUEBANNER */, FALSE, reinterpret_cast<LPARAM>(L"Search downloads..."));
+
+            g_sidebar = CreateWindowW(L"LISTBOX", L"",
+                                      WS_CHILD | WS_VISIBLE | LBS_OWNERDRAWFIXED | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
+                                      0, TOOLBAR_H, SIDEBAR_W, 480, hwnd,
+                                      reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_SIDEBAR)), nullptr, nullptr);
+            SendMessageW(g_sidebar, LB_SETITEMHEIGHT, 0, 32);
+            for (int i = 0; i < 9; ++i) {
+                SendMessageW(g_sidebar, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(g_sidebarRows[i].label));
+            }
+            SendMessageW(g_sidebar, LB_SETCURSEL, 0, 0);
+
+            g_listView = CreateWindowExW(0, WC_LISTVIEWW, L"",
                                          WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
-                                         8, 44, 960, 480, hwnd, reinterpret_cast<HMENU>(IDC_LISTVIEW), nullptr, nullptr);
+                                         SIDEBAR_W, TOOLBAR_H, 800, 480, hwnd,
+                                         reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_LISTVIEW)), nullptr, nullptr);
             ListView_SetExtendedListViewStyle(g_listView, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_GRIDLINES);
-            if (g_uiFont) SendMessageW(g_listView, WM_SETFONT, reinterpret_cast<WPARAM>(g_uiFont), TRUE);
+            SetWindowTheme(g_listView, L"Explorer", nullptr);
+            SendMessageW(g_listView, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontRegular), TRUE);
 
             struct ColDef { const wchar_t* title; int width; };
             ColDef cols[] = {
-                { L"File Name", 250 },
-                { L"Size", 90 },
-                { L"Status", 120 },
-                { L"Time Left", 95 },
-                { L"Transfer Rate", 110 },
-                { L"URL", 280 }
+                { L"File Name",     230 },
+                { L"Size",          88 },
+                { L"Status",        150 },
+                { L"Time Left",     86 },
+                { L"Transfer Rate", 108 },
+                { L"Last Try Date", 142 },
+                { L"Description",   240 }
             };
-            for (int c = 0; c < 6; ++c) {
+            for (int c = 0; c < 7; ++c) {
                 LVCOLUMNW col{};
                 col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
                 col.cx = cols[c].width;
@@ -386,7 +994,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
 
             g_statusBar = CreateWindowW(STATUSCLASSNAMEW, L"", WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP,
-                                        0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(IDC_STATUSBAR), nullptr, nullptr);
+                                        0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(IDC_STATUSBAR)), nullptr, nullptr);
+            for (int p = 0; p < 4; ++p) {
+                SendMessageW(g_statusBar, SB_SETTEXTW, p | SBT_OWNERDRAW, p);
+            }
 
             g_nid.cbSize = sizeof(g_nid);
             g_nid.hWnd = hwnd;
@@ -398,43 +1009,128 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             Shell_NotifyIconW(NIM_ADD, &g_nid);
 
             SetTimer(hwnd, TIMER_REFRESH_ID, 500, nullptr);
-            refresh_downloads_ui();
+            refresh_downloads_ui(true);
             return 0;
+        }
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC hdc = BeginPaint(hwnd, &ps);
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            RECT tbRc{ 0, 0, rc.right, TOOLBAR_H };
+            FillRect(hdc, &tbRc, g_toolbarBrush);
+            HPEN pen = CreatePen(PS_SOLID, 1, RGB(220, 224, 230));
+            HGDIOBJ oldPen = SelectObject(hdc, pen);
+            MoveToEx(hdc, 0, TOOLBAR_H - 1, nullptr);
+            LineTo(hdc, rc.right, TOOLBAR_H - 1);
+            SelectObject(hdc, oldPen);
+            DeleteObject(pen);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_CTLCOLORLISTBOX:
+            if (reinterpret_cast<HWND>(lp) == g_sidebar) {
+                return reinterpret_cast<LRESULT>(g_sidebarBrush);
+            }
+            break;
+        case WM_DRAWITEM: {
+            auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lp);
+            if (dis->CtlID >= IDC_BTN_ADD_URL && dis->CtlID <= IDC_BTN_UPDATE) {
+                draw_toolbar_button(dis);
+                return TRUE;
+            }
+            if (dis->CtlID == IDC_SIDEBAR) {
+                draw_sidebar_item(dis);
+                return TRUE;
+            }
+            if (dis->CtlID == IDC_STATUSBAR) {
+                int p = static_cast<int>(dis->itemID);
+                std::wstring txt = (p == 0) ? utf8_to_wide(g_pane1)
+                                 : (p == 1) ? utf8_to_wide(g_pane2)
+                                 : (p == 2) ? utf8_to_wide(g_pane3)
+                                 : utf8_to_wide(g_pane4);
+                SetBkMode(dis->hDC, TRANSPARENT);
+                SelectObject(dis->hDC, (p >= 2) ? g_fontSemibold : g_fontRegular);
+                SetTextColor(dis->hDC, (p >= 2) ? RGB(20, 155, 65) : RGB(60, 66, 76));
+                RECT tr = dis->rcItem;
+                tr.left += 6;
+                DrawTextW(dis->hDC, txt.c_str(), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                return TRUE;
+            }
+            break;
+        }
+        case WM_NOTIFY: {
+            auto* nm = reinterpret_cast<NMHDR*>(lp);
+            if (nm->idFrom == IDC_LISTVIEW && nm->code == NM_CUSTOMDRAW) {
+                return handle_listview_custom_draw(reinterpret_cast<NMLVCUSTOMDRAW*>(lp));
+            }
+            if (nm->idFrom == IDC_LISTVIEW && nm->code == NM_DBLCLK) {
+                int sel = ListView_GetNextItem(g_listView, -1, LVNI_SELECTED);
+                if (sel >= 0 && sel < static_cast<int>(g_displayed.size())) {
+                    open_popout_window(g_displayed[sel].id);
+                }
+            }
+            break;
         }
         case WM_SIZE:
             layout_controls(LOWORD(lp), HIWORD(lp));
             return 0;
         case WM_TIMER:
-            if (wp == TIMER_REFRESH_ID) {
-                refresh_downloads_ui();
-            }
+            if (wp == TIMER_REFRESH_ID) refresh_downloads_ui(false);
             return 0;
-        case WM_NEW_DL_REQUEST: {
+        case WM_NEW_DL_REQUEST:
             ShowWindow(hwnd, SW_RESTORE);
             SetForegroundWindow(hwnd);
-            refresh_downloads_ui();
+            refresh_downloads_ui(true);
             return 0;
-        }
         case WM_COMMAND: {
             int id = LOWORD(wp);
+            int code = HIWORD(wp);
+            if (id == IDC_SIDEBAR && code == LBN_SELCHANGE) {
+                int selIdx = static_cast<int>(SendMessageW(g_sidebar, LB_GETCURSEL, 0, 0));
+                if (selIdx >= 0 && selIdx < 9) {
+                    g_activeFilter = g_sidebarRows[selIdx].filter;
+                    refresh_downloads_ui(true);
+                }
+                return 0;
+            }
+            if (id == IDC_SEARCH && code == EN_CHANGE) {
+                int len = GetWindowTextLengthW(g_searchBox);
+                std::wstring q(static_cast<size_t>(len) + 1, L'\0');
+                if (len > 0) GetWindowTextW(g_searchBox, q.data(), len + 1);
+                q.resize(static_cast<size_t>(len));
+                g_searchQuery = q;
+                refresh_downloads_ui(true);
+                return 0;
+            }
+
             int sel = ListView_GetNextItem(g_listView, -1, LVNI_SELECTED);
-            std::string sel_id = (sel >= 0 && sel < static_cast<int>(g_downloads.size())) ? g_downloads[sel].id : "";
+            std::string sel_id = (sel >= 0 && sel < static_cast<int>(g_displayed.size())) ? g_displayed[sel].id : "";
 
             if (id == IDC_BTN_ADD_URL) {
-                show_add_url_dialog(hwnd);
+                show_add_url_dialog(hwnd, L"Enter new address to download", L"Address (URL, Magnet, or local .torrent path):");
+            } else if (id == IDC_BTN_TORRENT) {
+                show_add_url_dialog(hwnd, L"Add Magnet / Torrent", L"Paste Magnet URI (magnet:?xt=...) or .torrent file path:");
             } else if (id == IDC_BTN_RESUME && !sel_id.empty() && g_orchestrator) {
                 g_orchestrator->resume_download(sel_id);
-                refresh_downloads_ui();
-            } else if (id == IDC_BTN_PAUSE && !sel_id.empty() && g_orchestrator) {
+                refresh_downloads_ui(true);
+                open_popout_window(sel_id);
+            } else if (id == IDC_BTN_STOP && !sel_id.empty() && g_orchestrator) {
                 g_orchestrator->pause_download(sel_id);
-                refresh_downloads_ui();
+                refresh_downloads_ui(true);
+            } else if (id == IDC_BTN_STOP_ALL && g_orchestrator) {
+                g_orchestrator->pause_all();
+                refresh_downloads_ui(true);
             } else if (id == IDC_BTN_DELETE && !sel_id.empty() && g_orchestrator) {
                 g_orchestrator->delete_download(sel_id, false);
-                refresh_downloads_ui();
+                refresh_downloads_ui(true);
+            } else if (id == IDC_BTN_DELETE_COMP && g_orchestrator) {
+                g_orchestrator->delete_completed();
+                refresh_downloads_ui(true);
             } else if (id == IDC_BTN_OPEN_FOLDER && g_orchestrator) {
                 std::string dir = g_orchestrator->get_settings().default_download_dir;
-                if (sel >= 0 && sel < static_cast<int>(g_downloads.size()) && !g_downloads[sel].destination_dir.empty()) {
-                    dir = g_downloads[sel].destination_dir;
+                if (sel >= 0 && sel < static_cast<int>(g_displayed.size()) && !g_displayed[sel].destination_dir.empty()) {
+                    dir = g_displayed[sel].destination_dir;
                 }
                 ShellExecuteW(nullptr, L"open", utf8_to_wide(dir).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             } else if (id == IDC_BTN_AUTOSTART && g_orchestrator) {
@@ -451,7 +1147,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     } else if (info.update_available) {
                         msg_w = L"Update v" + utf8_to_wide(info.latest_version) + L" is available on GitHub Releases.";
                     } else {
-                        msg_w = L"You are running the latest version (" + utf8_to_wide(turbobond::Updater::kCurrentVersion) + L").";
+                        msg_w = L"You are running the latest version (v" + utf8_to_wide(turbobond::Updater::kCurrentVersion) + L").";
                     }
                     MessageBoxW(hwnd, msg_w.c_str(), L"UDM Software Update", MB_OK | MB_ICONINFORMATION);
                 }).detach();
@@ -485,7 +1181,12 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_DESTROY:
             KillTimer(hwnd, TIMER_REFRESH_ID);
             Shell_NotifyIconW(NIM_DELETE, &g_nid);
-            if (g_uiFont) DeleteObject(g_uiFont);
+            if (g_fontRegular) DeleteObject(g_fontRegular);
+            if (g_fontSemibold) DeleteObject(g_fontSemibold);
+            if (g_fontBold) DeleteObject(g_fontBold);
+            if (g_fontSmall) DeleteObject(g_fontSmall);
+            if (g_sidebarBrush) DeleteObject(g_sidebarBrush);
+            if (g_toolbarBrush) DeleteObject(g_toolbarBrush);
             PostQuitMessage(0);
             return 0;
     }
@@ -506,6 +1207,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         return 0;
     }
 
+    Gdiplus::GdiplusStartupInput gdiplusStartupInput{};
+    Gdiplus::GdiplusStartup(&g_gdiplusToken, &gdiplusStartupInput, nullptr);
+
     INITCOMMONCONTROLSEX icc{ sizeof(icc), ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES };
     InitCommonControlsEx(&icc);
 
@@ -520,7 +1224,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     g_orchestrator = std::make_shared<turbobond::Orchestrator>(db_path);
     g_orchestrator->init();
 
-    // Ensure confirmation requests auto-commit or notify UI cleanly on Windows
     g_orchestrator->register_new_download_request_callback([](std::string id, std::string, std::string fn, std::string dir) {
         if (g_orchestrator) {
             g_orchestrator->commit_download(id, fn, dir);
@@ -546,7 +1249,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     RegisterClassExW(&wc);
 
     g_hwnd = CreateWindowExW(0, L"UDMMainWindowClass", L"Universal Download Manager (UDM)",
-                             WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1000, 620,
+                             WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1140, 660,
                              nullptr, nullptr, hInstance, nullptr);
     ShowWindow(g_hwnd, nCmdShow);
     UpdateWindow(g_hwnd);
@@ -559,6 +1262,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
 
     if (g_bridge) g_bridge->stop();
     if (g_orchestrator) g_orchestrator->pause_all();
+    Gdiplus::GdiplusShutdown(g_gdiplusToken);
     if (hMutex) CloseHandle(hMutex);
     return static_cast<int>(msg.wParam);
 }

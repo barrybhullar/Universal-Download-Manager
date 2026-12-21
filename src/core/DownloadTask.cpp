@@ -524,6 +524,9 @@ bool DownloadTask::probe_remote_file() {
 
     ProbeHeaderData probe;
     curl_easy_setopt(curl, CURLOPT_URL, record_.source_url.c_str());
+#ifdef _WIN32
+    curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
+#endif
     curl_easy_setopt(curl, CURLOPT_USERAGENT, user_agent_.empty() ? BROWSER_USER_AGENT : user_agent_.c_str());
     if (!cookies_.empty()) {
         curl_easy_setopt(curl, CURLOPT_COOKIE, cookies_.c_str());
@@ -1962,6 +1965,9 @@ void DownloadTask::download_segment(int segment_idx, int64_t start, int64_t end,
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 25L);      // 25 seconds
 
     curl_easy_setopt(curl, CURLOPT_URL, record_.source_url.c_str());
+#ifdef _WIN32
+    curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
+#endif
     curl_easy_setopt(curl, CURLOPT_USERAGENT, user_agent_.empty() ? BROWSER_USER_AGENT : user_agent_.c_str());
     if (!cookies_.empty()) {
         curl_easy_setopt(curl, CURLOPT_COOKIE, cookies_.c_str());
